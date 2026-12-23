@@ -23,6 +23,7 @@ static partial class App
     const string AppName = "Wireless Battery";
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
+    const int PillAlpha = 204; // 0-255, how solid the background behind the levels is
     const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000;
     const int StackBytes = 256 * 1024; // .NET takes the whole stack of a thread at once, 1 MB by default
     const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Controller = '\uE7FC', Generic = '\uE702';
@@ -821,9 +822,12 @@ static partial class App
         drawnDpi = dpi;
         var screen = GetDC(IntPtr.Zero);
         var dc = CreateCompatibleDC(screen);
-        var iconFont = Font(dc, 15 * dpi / 96, "Segoe Fluent Icons", "Segoe MDL2 Assets");
-        var textFont = Font(dc, 12 * dpi / 96, "Segoe UI Variable Text", "Segoe UI");
-        int margin = 6 * dpi / 96, gap = 4 * dpi / 96, x = 0;
+        // GDI snaps letters to whole pixels, which looks jagged. So draw everything Smooth times larger and scale it down below.
+        const int Smooth = 4;
+        int big = Smooth * dpi, bigH = Smooth * h;
+        var iconFont = Font(dc, 16 * big / 96, "Segoe Fluent Icons", "Segoe MDL2 Assets");
+        var textFont = Font(dc, 13 * big / 96, "Segoe UI Variable Text Semibold", "Segoe UI Semibold");
+        int margin = 7 * big / 96, gap = 4 * big / 96, pad = 5 * big / 96, x = pad;
         var oldFont = SelectObject(dc, textFont);
         var sizes = new SIZE[items.Count * 2];
         for (int i = 0; i < items.Count; i++)
@@ -837,10 +841,11 @@ static partial class App
             x += margin + sizes[2 * i].cx + gap + sizes[2 * i + 1].cx + margin;
             items[i].X1 = x;
         }
-        width = Math.Max(x, 1);
+        width = (x + pad + Smooth - 1) / Smooth;
+        int bigW = width * Smooth;
 
-        // White text on black, then turn brightness into per-pixel alpha so it blends over any taskbar.
-        var bmi = new BITMAPINFOHEADER { biSize = 40, biWidth = width, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+        // White text on black; its brightness then becomes per-pixel alpha, so it blends over any taskbar.
+        var bmi = new BITMAPINFOHEADER { biSize = 40, biWidth = bigW, biHeight = -bigH, biPlanes = 1, biBitCount = 32 };
         IntPtr bits;
         var bmp = CreateDIBSection(dc, ref bmi, 0, out bits, IntPtr.Zero, 0);
         var oldBmp = SelectObject(dc, bmp);
@@ -850,25 +855,34 @@ static partial class App
         {
             var it = items[i];
             SelectObject(dc, iconFont);
-            TextOutW(dc, it.X0 + margin, (h - sizes[2 * i].cy) / 2, it.R.Glyph.ToString(), 1);
+            TextOutW(dc, it.X0 + margin, (bigH - sizes[2 * i].cy) / 2, it.R.Glyph.ToString(), 1);
             SelectObject(dc, textFont);
             var t = it.Text;
-            TextOutW(dc, it.X0 + margin + sizes[2 * i].cx + gap, (h - sizes[2 * i + 1].cy) / 2, t, t.Length);
+            TextOutW(dc, it.X0 + margin + sizes[2 * i].cx + gap, (bigH - sizes[2 * i + 1].cy) / 2, t, t.Length);
         }
         GdiFlush();
+        // A see-through capsule behind the text keeps it readable when a tool makes the taskbar transparent, whatever the wallpaper.
+        double radius = Math.Min(h, 28 * dpi / 96) / 2.0, line = dpi / 96.0;
+        double back = LightTaskbar() ? 255 : 0;
         var p = (uint*)bits;
-        foreach (var it in items)
-        {
-            uint r = (it.Color >> 16) & 0xFF, g = (it.Color >> 8) & 0xFF, b = it.Color & 0xFF;
-            for (int yy = 0; yy < h; yy++)
-                for (int xx = it.X0; xx < it.X1; xx++)
-                {
-                    uint px = p[yy * width + xx];
-                    uint a = Math.Max(px & 0xFF, Math.Max((px >> 8) & 0xFF, (px >> 16) & 0xFF));
-                    // Alpha 1 instead of 0 keeps the empty area clickable for the right-click menu.
-                    p[yy * width + xx] = a == 0 ? 0x01000000u : (a << 24) | (r * a / 255 << 16) | (g * a / 255 << 8) | (b * a / 255);
-                }
-        }
+        // The result goes into the top left corner of the same bitmap: each pixel lands where the large picture was already read.
+        for (int yy = 0; yy < h; yy++)
+            for (int xx = 0, i = 0; xx < width; xx++)
+            {
+                if (xx * Smooth >= items[i].X1 && i < items.Count - 1) i++;
+                uint sum = 0, color = items[i].Color;
+                for (int sy = 0; sy < Smooth; sy++)
+                    for (int sx = 0; sx < Smooth; sx++) sum += p[(yy * Smooth + sy) * bigW + xx * Smooth + sx] & 0xFF; // grey: any channel will do
+                double text = sum / (255.0 * Smooth * Smooth);
+                double dx = Math.Max(0, Math.Abs(xx + 0.5 - width / 2.0) - width / 2.0 + radius), dy = yy + 0.5 - h / 2.0;
+                double depth = radius - Math.Sqrt(dx * dx + dy * dy) + 0.5; // how far inside the capsule's edge
+                double inside = Math.Max(0, Math.Min(1, depth)), border = 0.18 * (inside - Math.Max(0, Math.Min(1, depth - line)));
+                double pill = PillAlpha / 255.0 * inside * (1 - border);
+                double under = (back * pill + (255 - back) * border) * (1 - text), alpha = 255 * (text + (pill + border) * (1 - text));
+                // Alpha 1 instead of 0 keeps the empty area clickable for the right-click menu.
+                p[yy * bigW + xx] = Math.Max((uint)alpha, 1) << 24 | (uint)(((color >> 16) & 0xFF) * text + under) << 16
+                    | (uint)(((color >> 8) & 0xFF) * text + under) << 8 | (uint)((color & 0xFF) * text + under);
+            }
         var size = new SIZE { cx = width, cy = h };
         var src = new POINT();
         var blend = new BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = 1 };
