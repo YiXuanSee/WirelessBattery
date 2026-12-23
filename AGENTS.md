@@ -53,7 +53,7 @@ The table is adapted from Battery Hub (MIT); keep `THIRD-PARTY.txt`, which `pack
 
 ## Store release
 
-Raise `Version` in `store/AppxManifest.xml` (the last number must stay 0), then run `store\pack.cmd`. `store/README.md` has the local package test and its checklist. The trial can't be simulated locally; `test.ps1` checks only its rules.
+Raise `Version` in `store/AppxManifest.xml` (the last number must stay 0), then run `store\pack.cmd`. Pushing the new `Version` also publishes a GitHub release. `store/README.md` has the local package test and its checklist. The trial can't be simulated locally; `test.ps1` checks only its rules.
 
 ## How to work
 
@@ -67,6 +67,6 @@ Raise `Version` in `store/AppxManifest.xml` (the last number must stay 0), then 
 
 - Code changes: run `build.cmd`, then `test.ps1`. Changes to `*.md` only need neither.
 - Small commits by topic, short one-line messages, **no `Co-Authored-By` or other trailer**. When splitting work into several commits, each one must build.
-- Push to `origin/main`, the default branch, and only when I ask. There is no CI, so run the checks before pushing.
+- Push to `origin/main`, the default branch, and only when I ask. Run the checks before pushing: `.github/workflows/release.yml` repeats them on every push, and publishes a GitHub release with `BtBattery.exe` when `Version` in `store/AppxManifest.xml` has none yet.
 - A Store release is separate from a push: I upload the package to Partner Center myself.
 - Never include other sessions' uncommitted files without asking.
