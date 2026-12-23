@@ -17,7 +17,7 @@ store\pack.cmd                           # builds store\WirelessBattery.msix; ne
 ```
 
 - `test.ps1` loads the built `BtBattery.exe` from the root, not the source: build there first, or it tests old code. It always runs whole; there is no single-test option and no linter.
-- Starting `BtBattery.exe` without `--check` registers it in the user's Run key to start with Windows. Use `--check` to try out device reading.
+- Starting a built `BtBattery.exe` without `--check` registers it in the user's Run key to start with Windows. Use `--check` to try out device reading.
 
 ## Constraints
 
@@ -28,7 +28,7 @@ store\pack.cmd                           # builds store\WirelessBattery.msix; ne
 
 ## Architecture
 
-Everything is in `static partial class App`: `Program.cs` holds the code, `Protocols.cs` only the protocol table, `Setup.cs` installing and updating the GitHub version.
+Everything is in `static partial class App`: `Program.cs` holds the code, `Protocols.cs` only the protocol table, `Setup.cs` installing and updating the GitHub version, `Wizard.cs` its setup window.
 
 **Two sources of readings, merged in `Read()`:**
 
@@ -43,7 +43,7 @@ A sleeping device doesn't answer, so the direct readers carry over its entry fro
 
 **Store and plain builds are the same exe.** `packaged` (package identity at run time) switches the behaviour: startup task instead of Run key, welcome message, licence check. Windows Runtime types may appear only in `QueryLicence()`, so the plain exe never loads them. The trial locks only once a known end date has passed (`Judge`, `TrialEnd`); any unclear licence answer must not lock, so paying users are never shut out.
 
-**Installer and updates (GitHub version).** The exe installs itself when its file name contains "Setup" (`SetupCommand`): per user, into `InstallDir`. Windows Settings calls it with `--modify` and `--uninstall`. A timer starts a short-lived `--update` process until that day's check got an answer; it follows `releases/latest` to the tag, silently swaps in a newer exe, and swaps back if that one crashes at once. Only the copy in `InstallDir` updates itself, never the Store version or a local build. Released copies rely on the tag format `v1.2.3`, the file name `WirelessBatterySetup.exe`, the exe's title and the repository address: changing one strands them. Don't move to an `.msi`: Windows can't roll back a failed silent per-user update, which leaves the app impossible to update or uninstall.
+**Installer and updates (GitHub version).** The exe opens the setup window when its file name contains "Setup" (`SetupCommand`). It installs per user, by default into `%LOCALAPPDATA%\Programs`; the chosen folder is kept in the uninstall entry (`InstallLocation`). Whether the installed copy starts with Windows is chosen there, so only a copy that isn't installed sets the Run key at start. Windows Forms may be used only in `Wizard.cs`, so the running app never loads it. Windows Settings calls it with `--modify` and `--uninstall`. A timer starts a short-lived `--update` process until that day's check got an answer; it follows `releases/latest` to the tag, silently swaps in a newer exe, and swaps back if that one crashes at once. Only the copy in `InstallDir` updates itself, never the Store version or a local build. Released copies rely on the tag format `v1.2.3`, the file name `WirelessBatterySetup.exe`, the exe's title and the repository address: changing one strands them. Don't move to an `.msi`: Windows can't roll back a failed silent per-user update, which leaves the app impossible to update or uninstall.
 
 ## Adding a device protocol
 

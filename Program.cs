@@ -76,8 +76,8 @@ static partial class App
 
     static void Run()
     {
-        SetStartup(true);
-        if (Installed()) RegisterUpdate();
+        if (Installed()) RegisterUpdate(); // starting with Windows is chosen in the setup window
+        else SetStartup(true, Here);
         var icc = new INITCOMMONCONTROLSEX { dwSize = 8, dwICC = 0xFF };
         InitCommonControlsEx(ref icc);
         taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
@@ -973,7 +973,7 @@ static partial class App
         if (cmd == 1) { directWake.Set(); Refresh(); }
         if (cmd == 2 && packaged) { OpenUri(StartupPage); return; }
         if (cmd == 4) { OpenStorePage(); return; }
-        if (cmd == 2) SetStartup(false);
+        if (cmd == 2) SetStartup(false, null);
         if (cmd >= 2) DestroyWindow(hwnd);
     }
 
@@ -1124,19 +1124,24 @@ static partial class App
         return GetCurrentPackageFullName(ref len, null) != 15700; // APPMODEL_ERROR_NO_PACKAGE
     }
 
-    static void SetStartup(bool on)
+    static void SetStartup(bool on, string exe)
     {
         if (packaged) return; // Run-key writes are private to the package; store/AppxManifest.xml declares a startup task instead
         // Policy may lock the Run key; showing batteries matters more than autostart.
         try
         {
             using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-                if (on) k.SetValue("BtBattery", "\"" + Assembly.GetExecutingAssembly().Location + "\"");
+                if (on) k.SetValue("BtBattery", "\"" + exe + "\"");
                 else k.DeleteValue("BtBattery", false);
         }
         catch (UnauthorizedAccessException) { }
         catch (SecurityException) { }
         catch (IOException) { }
+    }
+
+    static bool StartsWithWindows()
+    {
+        return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "BtBattery", null) != null;
     }
 
     static bool LightTaskbar()

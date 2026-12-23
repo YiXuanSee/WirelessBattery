@@ -5,11 +5,12 @@ Previously known as BtBattery.
 Shows the battery level of connected wireless devices, on Bluetooth or a USB receiver, on the Windows taskbar, left of the tray.
 
 - **Install:** open `WirelessBatterySetup.exe` from the [latest release](https://github.com/YiXuanSee/WirelessBattery/releases/latest).
-  It needs no administrator rights, and the app then starts with Windows. The file isn't signed, so Windows may warn about it.
+  You choose the folder, a desktop shortcut and whether it starts with Windows. It needs no administrator rights.
+  The file isn't signed yet, so Windows may warn about it.
 - **Update:** by itself. It looks for a new release on GitHub once a day and installs it in the background.
-- **Repair or uninstall:** in Windows Settings > Apps > Installed apps, choose Modify or Uninstall. Opening the setup file again also offers both.
+- **Change, repair or uninstall:** in Windows Settings > Apps > Installed apps, choose Modify or Uninstall. Opening the setup file again also offers all three.
 - **Coming from the 1.0.0 `BtBattery.exe`:** install as above, then delete the old file.
-- **Stop it starting with Windows:** right-click it and choose "Exit and don't start with Windows".
+- **Stop it starting with Windows:** right-click it and choose "Exit and don't start with Windows". To turn that on again, use Change.
 - **Build:** run `build.cmd`. It uses the C# compiler that ships with Windows; nothing to install. The built `BtBattery.exe`
   runs without installing and doesn't update itself; a copy with "Setup" in its name is the installer.
 - **List readings:** `BtBattery.exe --check` prints each connected device.
