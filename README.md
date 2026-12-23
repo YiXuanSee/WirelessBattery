@@ -15,12 +15,7 @@ A level at or below 25% turns orange with a `!`. Change `LowPercent` in `Program
 
 ## Which Windows versions
 
-- **Windows 10 and 11**: everything below.
-- **Windows 7 SP1 and 8.1**: install .NET Framework 4.8 first. These versions keep no Bluetooth battery levels, so a Bluetooth
-  device shows only if it declares its battery over HID. USB receivers work the same way. Xbox controllers on Windows 7 also
-  need the DirectX runtime (`xinput1_3.dll`), which many games install. Checked by simulation only, not on a real PC.
-- The Microsoft Store version needs Windows 10 version 1903 or later.
-- Build on Windows 10 or 11; the exe then runs on the older ones.
+Windows 10 version 1903 or later, and Windows 11.
 
 ## Which devices work
 

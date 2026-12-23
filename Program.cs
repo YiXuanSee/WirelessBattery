@@ -4,8 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -310,8 +308,6 @@ static partial class App
             if (aep != null) { r.Id = aep; r.Bluetooth = true; top = dev; break; }
             var id = new StringBuilder(201);
             if (CM_Get_Device_IDW(dev, id, 201, 0) != 0) break;
-            // Windows 7 has no AepIdKey. Stop here, or every Bluetooth device would be taken for the USB Bluetooth adapter above it.
-            if (id.ToString().StartsWith(@"BTHENUM\", StringComparison.OrdinalIgnoreCase)) { r.Id = id.ToString(); top = dev; break; }
             if (id.ToString().StartsWith(@"USB\VID_", StringComparison.OrdinalIgnoreCase))
             {
                 r.Id = id.ToString();
@@ -567,21 +563,10 @@ static partial class App
         for (int i = 0; i < 4; i++)
         {
             XINPUT_BATTERY b;
-            if (XInputBattery(i, out b) != 0 || b.Type == 0 || b.Type == 1 || b.Type == 0xFF || b.Level > 3) continue; // absent, wired, unknown
+            if (XInputGetBatteryInformation(i, 0, out b) != 0 || b.Type == 0 || b.Type == 1 || b.Type == 0xFF || b.Level > 3) continue; // absent, wired, unknown
             result.Add(new Reading { Id = "xinput" + i, Name = "Xbox controller " + (i + 1), Glyph = Controller, At = DateTime.Now,
                 Raw = new[] { 5, 25, 60, 100 }[b.Level], Text = new[] { "Empty", "Low", "Medium", "Full" }[b.Level] });
         }
-    }
-
-    // Windows 7 has no xinput1_4, and has 1_3 only where a game or the DirectX runtime installed it.
-    static int XInputBattery(int user, out XINPUT_BATTERY b)
-    {
-        try { return XInputGetBatteryInformation(user, 0, out b); }
-        catch (DllNotFoundException) { }
-        try { return XInput13(user, 0, out b); }
-        catch (DllNotFoundException) { }
-        b = new XINPUT_BATTERY();
-        return -1;
     }
 
     // Logitech receivers and gaming devices: HID++ 2.0.
@@ -818,22 +803,11 @@ static partial class App
             shown = false;
             return;
         }
-        int dpi = Dpi(), h = tb.Bottom - tb.Top;
+        int dpi = (int)GetDpiForWindow(tray), h = tb.Bottom - tb.Top;
         if (h != drawnH || dpi != drawnDpi) Draw(h, dpi);
         int right = notify != IntPtr.Zero && GetWindowRect(notify, out n) && n.Right > n.Left ? n.Left - (placedWidgets = widgets) : tb.Right - 300 * dpi / 96;
         SetWindowPos(hwnd, HWND_TOPMOST, right - width - 4 * dpi / 96, tb.Top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         shown = true;
-    }
-
-    // ponytail: before Windows 10 1607 this is the scaling at sign-in; on 8.1 a later change needs a new sign-in.
-    static int Dpi()
-    {
-        try { return (int)GetDpiForWindow(tray); }
-        catch (EntryPointNotFoundException) { }
-        var screen = GetDC(IntPtr.Zero);
-        int dpi = GetDeviceCaps(screen, 88); // LOGPIXELSX
-        ReleaseDC(IntPtr.Zero, screen);
-        return dpi;
     }
 
     static unsafe void Draw(int h, int dpi)
@@ -846,15 +820,11 @@ static partial class App
         var textFont = Font(dc, 12 * dpi / 96, "Segoe UI Variable Text", "Segoe UI");
         int margin = 6 * dpi / 96, gap = 4 * dpi / 96, x = 0;
         var oldFont = SelectObject(dc, textFont);
-        int iconSize = 15 * dpi / 96;
-        var face = Face(dc, iconFont);
-        bool drawIcons = face != "Segoe Fluent Icons" && face != "Segoe MDL2 Assets"; // Windows 7 and 8.1
         var sizes = new SIZE[items.Count * 2];
         for (int i = 0; i < items.Count; i++)
         {
             SelectObject(dc, iconFont);
-            if (drawIcons) sizes[2 * i] = new SIZE { cx = iconSize, cy = iconSize };
-            else GetTextExtentPoint32W(dc, items[i].R.Glyph.ToString(), 1, out sizes[2 * i]);
+            GetTextExtentPoint32W(dc, items[i].R.Glyph.ToString(), 1, out sizes[2 * i]);
             SelectObject(dc, textFont);
             var t = items[i].Text;
             GetTextExtentPoint32W(dc, t, t.Length, out sizes[2 * i + 1]);
@@ -875,8 +845,7 @@ static partial class App
         {
             var it = items[i];
             SelectObject(dc, iconFont);
-            if (drawIcons) using (var g = Graphics.FromHdc(dc)) DrawIcon(g, it.R.Glyph, it.X0 + margin, (h - iconSize) / 2, iconSize);
-            else TextOutW(dc, it.X0 + margin, (h - sizes[2 * i].cy) / 2, it.R.Glyph.ToString(), 1);
+            TextOutW(dc, it.X0 + margin, (h - sizes[2 * i].cy) / 2, it.R.Glyph.ToString(), 1);
             SelectObject(dc, textFont);
             var t = it.Text;
             TextOutW(dc, it.X0 + margin + sizes[2 * i].cx + gap, (h - sizes[2 * i + 1].cy) / 2, t, t.Length);
@@ -912,68 +881,13 @@ static partial class App
     static IntPtr Font(IntPtr dc, int px, string face, string fallback)
     {
         var f = CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, face); // 4 = ANTIALIASED_QUALITY (grayscale)
-        if (string.Equals(Face(dc, f), face, StringComparison.OrdinalIgnoreCase)) return f;
-        DeleteObject(f);
-        return CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, fallback);
-    }
-
-    // The font Windows really uses for this one.
-    static string Face(IntPtr dc, IntPtr font)
-    {
-        var old = SelectObject(dc, font);
+        var old = SelectObject(dc, f);
         var got = new StringBuilder(64);
         GetTextFaceW(dc, 64, got);
         SelectObject(dc, old);
-        return got.ToString();
-    }
-
-    // Stand-ins for the icon font, on a 15 x 15 grid. White on black: Draw turns the black details into holes.
-    static void DrawIcon(Graphics g, char glyph, int x, int y, int size)
-    {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TranslateTransform(x, y);
-        g.ScaleTransform(size / 15f, size / 15f);
-        if (glyph == Keyboard)
-        {
-            Round(g, 0.5f, 3, 14, 9, 1.5f);
-            for (int i = 0; i < 4; i++) g.FillRectangle(Brushes.Black, 2.7f + i * 2.7f, 5.2f, 1.5f, 1.5f);
-            g.FillRectangle(Brushes.Black, 4, 8.6f, 7, 1.3f);
-        }
-        else if (glyph == Mouse)
-        {
-            Round(g, 3, 0.8f, 9, 13.4f, 4.4f);
-            g.FillRectangle(Brushes.Black, 6.9f, 3, 1.2f, 3.5f);
-        }
-        else if (glyph == Headset)
-        {
-            using (var pen = new Pen(Color.White, 1.8f)) g.DrawArc(pen, 1.5f, 1.5f, 12, 13, 180, 180);
-            Round(g, 1, 8, 4, 6, 1.2f);
-            Round(g, 10, 8, 4, 6, 1.2f);
-        }
-        else if (glyph == Controller)
-        {
-            Round(g, 0.5f, 3.5f, 14, 8.5f, 4);
-            g.FillRectangle(Brushes.Black, 2.8f, 7, 3.6f, 1.2f);
-            g.FillRectangle(Brushes.Black, 4, 5.8f, 1.2f, 3.6f);
-            g.FillEllipse(Brushes.Black, 9, 7.6f, 1.7f, 1.7f);
-            g.FillEllipse(Brushes.Black, 10.9f, 5.7f, 1.7f, 1.7f);
-        }
-        else // the Bluetooth sign, as in the font
-            using (var pen = new Pen(Color.White, 1.6f))
-                g.DrawLines(pen, new[] { new PointF(3.8f, 4.3f), new PointF(11, 10.7f), new PointF(7.5f, 13.8f), new PointF(7.5f, 1.2f), new PointF(11, 4.3f), new PointF(3.8f, 10.7f) });
-    }
-
-    static void Round(Graphics g, float x, float y, float w, float h, float r)
-    {
-        using (var p = new GraphicsPath())
-        {
-            p.AddArc(x, y, 2 * r, 2 * r, 180, 90);
-            p.AddArc(x + w - 2 * r, y, 2 * r, 2 * r, 270, 90);
-            p.AddArc(x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r, 0, 90);
-            p.AddArc(x, y + h - 2 * r, 2 * r, 2 * r, 90, 90);
-            p.CloseFigure();
-            g.FillPath(Brushes.White, p);
-        }
+        if (string.Equals(got.ToString(), face, StringComparison.OrdinalIgnoreCase)) return f;
+        DeleteObject(f);
+        return CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, fallback);
     }
 
     static IntPtr WindowProc(IntPtr h, uint msg, IntPtr w, IntPtr l)
@@ -1183,8 +1097,7 @@ static partial class App
     static bool IsPackaged()
     {
         int len = 0;
-        try { return GetCurrentPackageFullName(ref len, null) != 15700; } // APPMODEL_ERROR_NO_PACKAGE
-        catch (EntryPointNotFoundException) { return false; } // Windows 7 has no packages
+        return GetCurrentPackageFullName(ref len, null) != 15700; // APPMODEL_ERROR_NO_PACKAGE
     }
 
     static void SetStartup(bool on)
@@ -1266,7 +1179,6 @@ static partial class App
     [DllImport("hid.dll")] static extern int HidP_GetValueCaps(int type, [Out] byte[] caps, ref ushort count, IntPtr data);
     [DllImport("hid.dll")] static extern int HidP_GetUsageValue(int type, ushort page, ushort link, ushort usage, out int value, IntPtr data, byte[] report, int len);
     [DllImport("xinput1_4.dll")] static extern int XInputGetBatteryInformation(int user, byte devType, out XINPUT_BATTERY info);
-    [DllImport("xinput1_3.dll", EntryPoint = "XInputGetBatteryInformation")] static extern int XInput13(int user, byte devType, out XINPUT_BATTERY info);
     [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, [Out] ushort[] caps);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_Child(out int child, int dev, int flags);
@@ -1319,7 +1231,6 @@ static partial class App
     [DllImport("kernel32.dll")] static extern int GetFileType(IntPtr h);
 
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
-    [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int index);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
     [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
     [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);

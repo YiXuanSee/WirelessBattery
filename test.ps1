@@ -75,28 +75,6 @@ foreach ($e in @(@($true, $true, 5, 0, 5), @($false, $true, 0, 5, 5), @($false, 
 foreach ($t in @(@(168, '7 days'), @(167.5, '7 days'), @(24, '1 day'), @(23.5, '24 hours'), @(0.2, '1 hour'))) {
     Check "time left $($t[0])" (Call TimeLeft @([TimeSpan]::FromHours($t[0]))) $t[1]
 }
-# Windows 7: the same exe with the names of newer Windows functions garbled must still start, read and draw.
-$latin = [Text.Encoding]::GetEncoding(28591)
-$bytes = $latin.GetString([IO.File]::ReadAllBytes("$PSScriptRoot\BtBattery.exe"))
-foreach ($n in 'GetCurrentPackageFullName', 'GetDpiForWindow', 'xinput1_4.dll', 'xinput1_3.dll') {
-    Check "import $n" $bytes.Contains($n) $true
-    $bytes = $bytes.Replace($n, 'missing'.PadRight($n.Length, '_'))
-}
-$old = [Reflection.Assembly]::Load($latin.GetBytes($bytes)).GetType('App')
-try {
-    Check 'Windows 7 packaged' $old.GetField('packaged', $any).GetValue($null) $false
-    Check 'Windows 7 dpi' ($old.GetMethod('Dpi', $any).Invoke($null, @()) -ge 96) $true
-    [void]$old.GetMethod('ReadXbox', $any).Invoke($null, @(, $old.GetField('direct', $any).GetValue($null)))
-    Add-Type -AssemblyName System.Drawing
-    foreach ($n in 'Keyboard', 'Mouse', 'Headset', 'Controller', 'Generic') {
-        $b = New-Object Drawing.Bitmap 15, 15
-        $g = [Drawing.Graphics]::FromImage($b)
-        [void]$old.GetMethod('DrawIcon', $any).Invoke($null, @($g, $old.GetField($n, $any).GetRawConstantValue(), 0, 0, 15))
-        $g.Dispose()
-        $lit = 0; foreach ($x in 0..14) { foreach ($y in 0..14) { if ($b.GetPixel($x, $y).GetBrightness() -gt 0.5) { $lit++ } } }
-        Check "$n icon drawn" ($lit -gt 20) $true
-    }
-} catch { Check 'Windows 7' $_.Exception.GetBaseException().Message 'no exception' }
 if ($fail) { exit 1 }
 $ids = ($rows | ForEach-Object { $_[2] -split ' ' | ForEach-Object { $v, $p = $_ -split ':'; $p -split ',' | ForEach-Object { "$v`:$_" } } } | Sort-Object -Unique).Count
 "OK: $($rows.Count) protocols, $ids device ids"
