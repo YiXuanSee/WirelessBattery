@@ -12,7 +12,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Automation;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
@@ -25,6 +24,7 @@ static partial class App
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
     const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000;
+    const int StackBytes = 256 * 1024; // .NET takes the whole stack of a thread at once, 1 MB by default
     const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Controller = '\uE7FC', Generic = '\uE702';
 
     class Reading
@@ -95,12 +95,13 @@ static partial class App
             {
                 try { if (licence.State != Entitlement.Expired) direct = ReadDirect(direct); }
                 catch (Exception) { } // a misbehaving device or driver must not take the app down: keep the last levels
+                GC.Collect(); // left alone, .NET lets garbage grow to the size of the CPU cache first
                 directWake.WaitOne(DirectMs);
             }
-        }) { IsBackground = true }.Start();
-        if (packaged) new Thread(WatchLicence) { IsBackground = true }.Start();
+        }, StackBytes) { IsBackground = true }.Start();
+        if (packaged) new Thread(WatchLicence) { IsBackground = true }.Start(); // default stack: it runs Windows' Store code, not tried with less
         Hook();
-        new Thread(WatchWidgets) { IsBackground = true }.Start();
+        new Thread(WatchWidgets, StackBytes) { IsBackground = true }.Start();
         Refresh();
         SetTimer(hwnd, (IntPtr)1, PollMs, IntPtr.Zero);
         SetTimer(hwnd, (IntPtr)4, ChangeMs, IntPtr.Zero);
@@ -354,6 +355,7 @@ static partial class App
         List<string[]> exact = new List<string[]>(), any = new List<string[]>();
         foreach (var p in Protocols)
         {
+            if (p.IndexOf(vendor, StringComparison.Ordinal) < 0) continue; // most rows: don't make garbage of them
             var row = p.Split(new[] { '|' }, 6);
             foreach (var ids in row[2].Split(' '))
             {
@@ -756,7 +758,7 @@ static partial class App
     // Automation knows where it is. Own thread: this asks Explorer, which may be slow to answer.
     static void WatchWidgets()
     {
-        AutomationElement button = null;
+        IUIAutomationElement button = null;
         while (true)
         {
             int found = 0;
@@ -764,11 +766,14 @@ static partial class App
             {
                 RECT tb, n;
                 if (button == null && IsWindow(tray))
-                    button = AutomationElement.FromHandle(tray).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "WidgetsButton"));
+                {
+                    var automation = (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
+                    button = automation.ElementFromHandle(tray).FindFirst(4, automation.CreatePropertyCondition(30011, "WidgetsButton")); // descendants, AutomationId
+                }
                 if (button != null && GetWindowRect(tray, out tb) && GetWindowRect(notify, out n))
                 {
-                    var r = button.Current.BoundingRectangle;
-                    if (!r.IsEmpty && r.Width > 0 && r.Left > (tb.Left + tb.Right) / 2 && r.Left < n.Left) found = n.Left - (int)r.Left;
+                    var r = (double[])button.GetCurrentPropertyValue(30001); // BoundingRectangle: left, top, width, height
+                    if (r[2] > 0 && r[0] > (tb.Left + tb.Right) / 2 && r[0] < n.Left) found = n.Left - (int)r[0];
                 }
             }
             catch (Exception) { button = null; } // widgets turned off, Explorer restarted or busy; only the position depends on this
@@ -1142,6 +1147,25 @@ static partial class App
 
     [ComImport, Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IInitializeWithWindow { void Initialize(IntPtr hwnd); }
+
+    // Windows' own UI Automation; the .NET one loads WPF, 10 MB and more. The order of the methods is the interface: _x are unused ones.
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IUIAutomation
+    {
+        void _1(); void _2(); void _3();
+        IUIAutomationElement ElementFromHandle(IntPtr hwnd);
+        void _5(); void _6(); void _7(); void _8(); void _9(); void _10(); void _11(); void _12();
+        void _13(); void _14(); void _15(); void _16(); void _17(); void _18(); void _19(); void _20();
+        [return: MarshalAs(UnmanagedType.IUnknown)] object CreatePropertyCondition(int property, object value);
+    }
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IUIAutomationElement
+    {
+        void _1(); void _2();
+        IUIAutomationElement FindFirst(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
+        void _4(); void _5(); void _6(); void _7();
+        object GetCurrentPropertyValue(int property);
+    }
 
     delegate IntPtr WndProcFn(IntPtr h, uint msg, IntPtr w, IntPtr l);
     delegate void WinEventFn(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
