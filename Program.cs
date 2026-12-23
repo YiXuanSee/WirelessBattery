@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Automation;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
@@ -85,6 +86,7 @@ static partial class App
             }
         }) { IsBackground = true }.Start();
         Hook();
+        new Thread(WatchWidgets) { IsBackground = true }.Start();
         Refresh();
         SetTimer(hwnd, (IntPtr)1, PollMs, IntPtr.Zero);
         SetTimer(hwnd, (IntPtr)4, ChangeMs, IntPtr.Zero);
@@ -727,6 +729,34 @@ static partial class App
         Reposition();
     }
 
+    static volatile int widgets; // from the left edge of the Widgets (weather) button to the tray; 0: not between us and the tray
+    static int placedWidgets;
+
+    // Windows 11 puts that button next to the tray when the taskbar is left-aligned. It has no window of its own, only UI
+    // Automation knows where it is. Own thread: this asks Explorer, which may be slow to answer.
+    static void WatchWidgets()
+    {
+        AutomationElement button = null;
+        while (true)
+        {
+            int found = 0;
+            try
+            {
+                RECT tb, n;
+                if (button == null && IsWindow(tray))
+                    button = AutomationElement.FromHandle(tray).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "WidgetsButton"));
+                if (button != null && GetWindowRect(tray, out tb) && GetWindowRect(notify, out n))
+                {
+                    var r = button.Current.BoundingRectangle;
+                    if (!r.IsEmpty && r.Width > 0 && r.Left > (tb.Left + tb.Right) / 2 && r.Left < n.Left) found = n.Left - (int)r.Left;
+                }
+            }
+            catch (Exception) { button = null; } // widgets turned off, Explorer restarted or busy; only the position depends on this
+            widgets = found; // the 1 s timer moves the window
+            Thread.Sleep(button == null ? 5000 : 2000);
+        }
+    }
+
     static bool ShouldShow(out RECT tb)
     {
         tb = new RECT();
@@ -748,7 +778,7 @@ static partial class App
         }
         int dpi = (int)GetDpiForWindow(tray), h = tb.Bottom - tb.Top;
         if (h != drawnH || dpi != drawnDpi) Draw(h, dpi);
-        int right = notify != IntPtr.Zero && GetWindowRect(notify, out n) && n.Right > n.Left ? n.Left : tb.Right - 300 * dpi / 96;
+        int right = notify != IntPtr.Zero && GetWindowRect(notify, out n) && n.Right > n.Left ? n.Left - (placedWidgets = widgets) : tb.Right - 300 * dpi / 96;
         SetWindowPos(hwnd, HWND_TOPMOST, right - width - 4 * dpi / 96, tb.Top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         shown = true;
     }
@@ -842,7 +872,7 @@ static partial class App
                 {
                     // Apps can go fullscreen without any event we hook. Act only on a change: re-raising every second would cover menus.
                     RECT tb;
-                    if (ShouldShow(out tb) != shown) Reposition();
+                    if (ShouldShow(out tb) != shown || shown && widgets != placedWidgets) Reposition();
                     return IntPtr.Zero;
                 }
                 // Same reason: between full refreshes, redraw only when a reading changed.

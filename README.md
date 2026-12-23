@@ -32,7 +32,7 @@ this app. The rest of the table follows published protocols and has not been tri
 
 ## Limits
 
-- Only a taskbar at the bottom of the primary monitor.
+- Only a taskbar at the bottom of the primary monitor. Sits left of the weather widget when that is next to the tray.
 - Shows exactly what the device last reported, within about 5 seconds. How often a device reports is up to the device;
   hover to see when it last did.
 - Devices on a USB receiver are asked once a minute. A sleeping one keeps its last level; if it was already asleep when
