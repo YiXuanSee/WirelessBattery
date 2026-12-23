@@ -1,4 +1,6 @@
-# BtBattery
+# Wireless Battery
+
+Previously known as BtBattery.
 
 Shows the battery level of connected wireless devices, on Bluetooth or a USB receiver, on the Windows taskbar, left of the tray.
 

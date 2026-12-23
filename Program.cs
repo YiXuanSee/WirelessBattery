@@ -16,8 +16,12 @@ using System.Windows.Automation;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
+[assembly: AssemblyTitle("Wireless Battery")] // the name in Task Manager
+
 static partial class App
 {
+    // What users see. BtBattery stays the internal name: file, startup entry, window class.
+    const string AppName = "Wireless Battery";
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
     const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000;
@@ -36,7 +40,9 @@ static partial class App
     static int drawnH = -1, drawnDpi, width;
     static bool shown;
     static string drawnReadings;
-    static uint taskbarCreated;
+    static uint taskbarCreated, aboutMessage;
+    static string status = ""; // the tooltip text
+    static bool aboutOpen;
     static readonly bool packaged = IsPackaged();
     static readonly Dictionary<string, char> glyphs = new Dictionary<string, char>();
     static readonly WndProcFn wndProc = WindowProc;     // delegates handed to native code must stay referenced
@@ -57,6 +63,12 @@ static partial class App
         bool first;
         using (new Mutex(true, @"Local\BtBattery", out first))
             if (first) Run();
+            else
+            {
+                // Opened again: the running copy says what it shows and where.
+                AllowSetForegroundWindow(-1);
+                PostMessageW(FindWindowW("BtBattery", "BtBattery"), RegisterWindowMessageW("BtBatteryAbout"), IntPtr.Zero, IntPtr.Zero);
+            }
     }
 
     static void Run()
@@ -65,6 +77,7 @@ static partial class App
         var icc = new INITCOMMONCONTROLSEX { dwSize = 8, dwICC = 0xFF };
         InitCommonControlsEx(ref icc);
         taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+        aboutMessage = RegisterWindowMessageW("BtBatteryAbout");
         var inst = GetModuleHandleW(null);
         var wc = new WNDCLASSEX { lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc), hInstance = inst, lpszClassName = "BtBattery", hCursor = LoadCursorW(IntPtr.Zero, (IntPtr)32512) };
         wc.cbSize = (uint)Marshal.SizeOf(wc);
@@ -91,6 +104,7 @@ static partial class App
         SetTimer(hwnd, (IntPtr)1, PollMs, IntPtr.Zero);
         SetTimer(hwnd, (IntPtr)4, ChangeMs, IntPtr.Zero);
         SetTimer(hwnd, (IntPtr)3, VisibilityMs, IntPtr.Zero);
+        if (Vertical() || packaged && FirstRun()) About(packaged);
         MSG m;
         while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessageW(ref m); }
     }
@@ -704,7 +718,8 @@ static partial class App
         // Nothing reports a level: one plain icon, so there is still something to hover.
         // The Store build shows it even with no device: opening an app from Start must visibly do something.
         if (items.Count == 0 && (readings.Count > 0 || packaged)) items.Add(new Item { R = new Reading { Glyph = Generic }, Text = "", Color = fg });
-        var ti = Tool(text.Length == 0 ? "No devices connected" : text.ToString());
+        status = text.Length == 0 ? "No devices connected" : text.ToString();
+        var ti = Tool(status);
         SendMessageW(tip, TTM_UPDATETIPTEXTW, IntPtr.Zero, ref ti);
         drawnH = -1;
         Reposition();
@@ -757,11 +772,18 @@ static partial class App
         }
     }
 
+    // Windows 10 allows a taskbar on the left or right edge; there is no room for us there.
+    static bool Vertical()
+    {
+        RECT tb;
+        return GetWindowRect(tray, out tb) && tb.Bottom - tb.Top > tb.Right - tb.Left;
+    }
+
     static bool ShouldShow(out RECT tb)
     {
         tb = new RECT();
         int state;
-        return items.Count > 0 && IsWindow(tray) && GetWindowRect(tray, out tb)
+        return items.Count > 0 && IsWindow(tray) && !Vertical() && GetWindowRect(tray, out tb)
             && tb.Top < GetSystemMetrics(1) - 2 // SM_CYSCREEN; an auto-hidden taskbar slides off-screen
             && (SHQueryUserNotificationState(out state) != 0 || state < 2 || state > 4); // 2-4: fullscreen/presentation
     }
@@ -898,6 +920,7 @@ static partial class App
                 PostQuitMessage(0);
                 return IntPtr.Zero;
         }
+        if (msg == aboutMessage && msg != 0) { About(false); return IntPtr.Zero; }
         if (msg == taskbarCreated) { Hook(); Refresh(); return IntPtr.Zero; }
         return DefWindowProcW(h, msg, w, l);
     }
@@ -914,9 +937,52 @@ static partial class App
         int cmd = TrackPopupMenu(m, 0x100 | 0x2, pt.X, pt.Y, 0, hwnd, IntPtr.Zero); // TPM_RETURNCMD | TPM_RIGHTBUTTON
         DestroyMenu(m);
         if (cmd == 1) { directWake.Set(); Refresh(); }
-        if (cmd == 2 && packaged) { Process.Start("ms-settings:startupapps"); return; }
+        if (cmd == 2 && packaged) { OpenUri(StartupPage); return; }
         if (cmd == 2) SetStartup(false);
         if (cmd >= 2) DestroyWindow(hwnd);
+    }
+
+    static void OpenUri(string uri)
+    {
+        try { Process.Start(uri); }
+        catch (System.ComponentModel.Win32Exception) { } // blocked by policy
+    }
+
+    // Also the way to the levels for keyboard and screen reader users: open the app again from Start.
+    static void About(bool offerStartup)
+    {
+        if (aboutOpen) return;
+        aboutOpen = true;
+        var text = Vertical() ? AppName + " needs the taskbar at the bottom of the screen. Move it there to see the battery levels."
+            : AppName + " shows battery levels on the taskbar of your main display, left of the tray.\r\n\r\nHover over them for details. Right-click for the menu.";
+        const uint Info = 0x40, YesNo = 0x4, DefaultNo = 0x100, Foreground = 0x10000, TopMost = 0x40000;
+        if (offerStartup)
+        {
+            text += "\r\n\r\nFrom now on " + AppName + " starts with Windows, unless you turn that off in Startup settings. Open Startup settings now?";
+            if (MessageBoxW(IntPtr.Zero, text, AppName, Info | YesNo | DefaultNo | Foreground | TopMost) == 6) OpenUri(StartupPage);
+        }
+        else MessageBoxW(IntPtr.Zero, status + "\r\n\r\n" + text, AppName, Info | Foreground | TopMost);
+        aboutOpen = false;
+    }
+
+    const string StartupPage = "ms-settings:startupapps";
+
+    // Store version only: the key is private to the package and goes away with it.
+    static bool FirstRun()
+    {
+        try
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\BtBattery"))
+            {
+                if (k.GetValue("Welcomed") != null) return false;
+                k.SetValue("Welcomed", 1);
+                return true;
+            }
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (SecurityException) { }
+        catch (IOException) { }
+        return false;
     }
 
     static bool IsPackaged()
@@ -1035,6 +1101,9 @@ static partial class App
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, IntPtr pptDst, ref SIZE size, IntPtr src, ref POINT pptSrc, uint key, ref BLENDFUNCTION blend, uint flags);
     [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int MessageBoxW(IntPtr owner, string text, string caption, uint type);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool AppendMenuW(IntPtr m, uint flags, IntPtr id, string text);
     [DllImport("user32.dll")] static extern int TrackPopupMenu(IntPtr m, uint flags, int x, int y, int reserved, IntPtr h, IntPtr rect);
     [DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr m);
