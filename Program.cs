@@ -93,11 +93,12 @@ static partial class App
         {
             while (true)
             {
-                try { direct = ReadDirect(direct); }
+                try { if (licence.State != Entitlement.Expired) direct = ReadDirect(direct); }
                 catch (Exception) { } // a misbehaving device or driver must not take the app down: keep the last levels
                 directWake.WaitOne(DirectMs);
             }
         }) { IsBackground = true }.Start();
+        if (packaged) new Thread(WatchLicence) { IsBackground = true }.Start();
         Hook();
         new Thread(WatchWidgets) { IsBackground = true }.Start();
         Refresh();
@@ -699,8 +700,11 @@ static partial class App
 
     static void Refresh()
     {
+        drawnLicence = licence;
+        bool expired = drawnLicence.State == Entitlement.Expired;
         var readings = Read();
         drawnReadings = Fingerprint(readings);
+        if (expired) readings.Clear();
         readings.Sort((a, b) => a.Raw < 0 != b.Raw < 0 ? (a.Raw < 0 ? 1 : -1) : a.Glyph.CompareTo(b.Glyph)); // no level: last
         var fg = LightTaskbar() ? 0x000000u : 0xFFFFFFu;
         var text = new StringBuilder();
@@ -718,7 +722,8 @@ static partial class App
         // Nothing reports a level: one plain icon, so there is still something to hover.
         // The Store build shows it even with no device: opening an app from Start must visibly do something.
         if (items.Count == 0 && (readings.Count > 0 || packaged)) items.Add(new Item { R = new Reading { Glyph = Generic }, Text = "", Color = fg });
-        status = text.Length == 0 ? "No devices connected" : text.ToString();
+        status = expired ? "Your free trial has ended" : text.Length == 0 ? "No devices connected" : text.ToString();
+        if (drawnLicence.State == Entitlement.Trial && drawnLicence.End.Year < 9999) status += "\r\nFree trial: " + TimeLeft(drawnLicence.End - DateTimeOffset.Now) + " left";
         var ti = Tool(status);
         SendMessageW(tip, TTM_UPDATETIPTEXTW, IntPtr.Zero, ref ti);
         drawnH = -1;
@@ -895,6 +900,10 @@ static partial class App
                     // Apps can go fullscreen without any event we hook. Act only on a change: re-raising every second would cover menus.
                     RECT tb;
                     if (ShouldShow(out tb) != shown || shown && widgets != placedWidgets) Reposition();
+                    if (licence != drawnLicence) Refresh();
+                    // Only while visible: never over a fullscreen game or presentation.
+                    if (licence.State != Entitlement.Expired) trialEndTold = false;
+                    else if (shown && !trialEndTold && !aboutOpen) TrialEnded();
                     return IntPtr.Zero;
                 }
                 // Same reason: between full refreshes, redraw only when a reading changed.
@@ -929,6 +938,7 @@ static partial class App
     {
         var m = CreatePopupMenu();
         AppendMenuW(m, 0, (IntPtr)1, "Refresh now");
+        if (licence.State == Entitlement.Trial || licence.State == Entitlement.Expired) AppendMenuW(m, 0, (IntPtr)4, "Buy " + AppName + "...");
         AppendMenuW(m, 0, (IntPtr)2, packaged ? "Startup settings..." : "Exit and don't start with Windows");
         AppendMenuW(m, 0, (IntPtr)3, "Exit");
         POINT pt;
@@ -938,8 +948,106 @@ static partial class App
         DestroyMenu(m);
         if (cmd == 1) { directWake.Set(); Refresh(); }
         if (cmd == 2 && packaged) { OpenUri(StartupPage); return; }
+        if (cmd == 4) { OpenStorePage(); return; }
         if (cmd == 2) SetStartup(false);
         if (cmd >= 2) DestroyWindow(hwnd);
+    }
+
+    // ---------- Store licence (Store version only) ----------
+
+    enum Entitlement { Unknown, Full, Trial, Expired }
+    class Licence { public Entitlement State; public DateTimeOffset End = DateTimeOffset.MaxValue; public string StoreId; } // End: of the trial
+    static volatile Licence licence = new Licence();
+    static Licence drawnLicence;
+    static bool trialEndTold;
+    static readonly AutoResetEvent licenceWake = new AutoResetEvent(false);
+
+    // Windows refuses to start an app whose trial is over, but this one runs for weeks: it has to notice by itself.
+    // Only an end date that has passed locks. Without a licence (seen with a package not from the Store) Windows answers
+    // "inactive trial until the year 9999": that is Unknown, and a licensing hiccup must not hit someone who paid.
+    static Entitlement Judge(bool active, bool trial, DateTimeOffset end, DateTimeOffset now)
+    {
+        if (active && !trial) return Entitlement.Full;
+        if (end <= now) return Entitlement.Expired;
+        return active ? Entitlement.Trial : Entitlement.Unknown;
+    }
+
+    // The end of the trial, given the one known so far: an answer without a real date doesn't erase it, a purchase does.
+    static DateTimeOffset TrialEnd(bool active, bool trial, DateTimeOffset expires, DateTimeOffset known)
+    {
+        if (active && !trial) return DateTimeOffset.MaxValue;
+        return trial && expires.Year < 9999 ? expires : known;
+    }
+
+    static void WatchLicence()
+    {
+        bool active = false, trial = false;
+        DateTimeOffset end = DateTimeOffset.MaxValue, expires = end;
+        string id = null;
+        while (true)
+        {
+            try { QueryLicence(ref active, ref trial, ref expires, ref id); }
+            catch (Exception) { } // keep what we knew; a known end date still counts
+            end = TrialEnd(active, trial, expires, end);
+            var now = DateTimeOffset.Now;
+            var state = Judge(active, trial, end, now);
+            if (state != licence.State || end != licence.End || id != licence.StoreId) licence = new Licence { State = state, End = end, StoreId = id };
+            // The event below reports a purchase; the wait is for the trial's end, and a fallback.
+            double wait = state == Entitlement.Expired ? 60000 : 3600000;
+            if (state == Entitlement.Trial) wait = Math.Min(wait, Math.Max(1000, (end - now).TotalMilliseconds + 1000));
+            licenceWake.WaitOne((int)wait);
+        }
+    }
+
+    static object store; // keeps the StoreContext, and with it the event, alive
+
+    // The only code that touches Windows Runtime types, so the plain exe never loads them.
+    static void QueryLicence(ref bool active, ref bool trial, ref DateTimeOffset expires, ref string id)
+    {
+        var context = (Windows.Services.Store.StoreContext)store;
+        if (context == null)
+        {
+            context = Windows.Services.Store.StoreContext.GetDefault();
+            ((IInitializeWithWindow)(object)context).Initialize(hwnd); // required for desktop apps
+            context.OfflineLicensesChanged += (s, e) => licenceWake.Set();
+            store = context;
+        }
+        var ask = context.GetAppLicenseAsync();
+        for (int i = 0; ask.Status == Windows.Foundation.AsyncStatus.Started; i++)
+        {
+            if (i == 300) { ask.Cancel(); throw new TimeoutException(); }
+            Thread.Sleep(100);
+        }
+        var l = ask.GetResults();
+        active = l.IsActive;
+        trial = l.IsTrial;
+        expires = l.ExpirationDate;
+        if (!string.IsNullOrEmpty(l.SkuStoreId)) id = l.SkuStoreId.Split('/')[0];
+    }
+
+    static string TimeLeft(TimeSpan t)
+    {
+        int n = Math.Max(1, (int)Math.Ceiling(t.TotalHours < 24 ? t.TotalHours : t.TotalDays));
+        return n + (t.TotalHours < 24 ? " hour" : " day") + (n == 1 ? "" : "s");
+    }
+
+    static void TrialEnded()
+    {
+        aboutOpen = trialEndTold = true;
+        int answer = MessageBoxW(IntPtr.Zero, "Your free trial of " + AppName + " has ended.\r\n\r\nDo you want to buy it in the Microsoft Store? Battery levels come back by themselves after the purchase.\r\n\r\nChoose No to close the app.",
+            AppName, 0x40 | 0x4 | 0x10000 | 0x40000); // information, Yes/No, foreground, topmost
+        aboutOpen = false;
+        if (answer == 6) OpenStorePage();
+        else if (licence.State == Entitlement.Expired) DestroyWindow(hwnd); // unless bought meanwhile
+    }
+
+    static void OpenStorePage()
+    {
+        var id = licence.StoreId;
+        var family = new StringBuilder(256);
+        int len = family.Capacity;
+        if (id == null && GetCurrentPackageFamilyName(ref len, family) != 0) return;
+        OpenUri("ms-windows-store://pdp/?" + (id != null ? "ProductId=" + id : "PFN=" + family));
     }
 
     static void OpenUri(string uri)
@@ -952,6 +1060,7 @@ static partial class App
     static void About(bool offerStartup)
     {
         if (aboutOpen) return;
+        if (licence.State == Entitlement.Expired) { TrialEnded(); return; }
         aboutOpen = true;
         var text = Vertical() ? AppName + " needs the taskbar at the bottom of the screen. Move it there to see the battery levels."
             : AppName + " shows battery levels on the taskbar of your main display, left of the tray.\r\n\r\nHover over them for details. Right-click for the menu.";
@@ -1030,6 +1139,9 @@ static partial class App
     const uint EVENT_SYSTEM_FOREGROUND = 0x3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     const uint SWP_NOSIZE = 0x1, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
     static readonly IntPtr HWND_TOPMOST = (IntPtr)(-1);
+
+    [ComImport, Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IInitializeWithWindow { void Initialize(IntPtr hwnd); }
 
     delegate IntPtr WndProcFn(IntPtr h, uint msg, IntPtr w, IntPtr l);
     delegate void WinEventFn(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
@@ -1112,6 +1224,7 @@ static partial class App
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("comctl32.dll")] static extern bool InitCommonControlsEx(ref INITCOMMONCONTROLSEX icc);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetCurrentPackageFamilyName(ref int len, StringBuilder name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetCurrentPackageFullName(ref int len, StringBuilder name);
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);

@@ -12,6 +12,9 @@ Wireless Battery does not collect, store or share any personal data.
 - The only things it saves on your PC are whether it starts with Windows and, in the Microsoft Store version, that the
   welcome message was shown.
 - It contains no ads, analytics or tracking, and sends nothing itself.
+- The Microsoft Store version asks Windows whether it is bought or in its free trial. Windows and the Microsoft Store handle
+  that, and any purchase, under Microsoft's own privacy statement. The app sees only the kind of licence, the trial's end date
+  and the app's Store ID; it keeps them in memory and gets no payment or account details.
 - It starts with Windows. In the Microsoft Store version, turn this off in Settings > Apps > Startup. In the
   downloaded version, right-click the app and choose "Exit and don't start with Windows".
 

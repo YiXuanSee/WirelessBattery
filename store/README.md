@@ -5,6 +5,14 @@ code-signing certificate is needed: the Store signs the package.
 
 For an update, raise `Version` in `AppxManifest.xml` (the last number stays 0) and run `pack.cmd`.
 
+## The free trial
+
+- Windows doesn't start an app whose trial is over; it offers the purchase instead (Microsoft's documentation).
+- The app runs for weeks, so it also watches for the end itself: levels are hidden, and a message offers the Store page or
+  closing the app. After a purchase the levels come back without a restart.
+- It locks only when an end date has passed. Without a licence Windows answers "inactive trial until 9999", which must not lock.
+- `test.ps1` checks these rules. Microsoft has no licence simulator for this API, so a real trial needs a published app.
+
 ## Test the package locally
 
 Needs Developer Mode, which allows installing without a certificate. Exit any running BtBattery, then from this folder:
