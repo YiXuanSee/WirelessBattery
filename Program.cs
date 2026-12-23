@@ -18,7 +18,11 @@ static class App
     const int PollMs = 30000, ChangeMs = 5000, VisibilityMs = 1000;
     const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Generic = '\uE702';
 
-    class Reading { public string Id, Name; public char Glyph; public int Raw; public DateTime At; }
+    class Reading
+    {
+        public string Id, Name; public char Glyph; public int Raw; public DateTime At; // Raw < 0: connected, but Windows has no battery level
+        public string Level { get { return Raw < 0 ? "-" : Raw + "%"; } }
+    }
     class Item { public Reading R; public string Text; public uint Color; public int X0, X1; }
 
     static IntPtr hwnd, tip, tray, notify, fgHook, moveHook;
@@ -39,7 +43,7 @@ static class App
             // A winexe has no console: borrow the caller's, unless output is already redirected to a file or pipe.
             if (GetFileType(GetStdHandle(-11)) == 0) AttachConsole(-1);
             foreach (var r in Read())
-                Console.WriteLine("{0,-30} {1,3}%  glyph U+{2:X4}  reported {3:HH:mm:ss}", r.Name, r.Raw, (int)r.Glyph, r.At);
+                Console.WriteLine("{0,-30} {1,4}  glyph U+{2:X4}  {3}", r.Name, r.Level, (int)r.Glyph, r.At == default(DateTime) ? "no report time" : r.At.ToString("'reported' HH:mm:ss"));
             return;
         }
         bool first;
@@ -112,11 +116,11 @@ static class App
                 found[aep] = r;
             }
         var result = new List<Reading>();
-        foreach (var r in found.Values)
+        foreach (var c in connected)
         {
-            string name;
-            if (!connected.TryGetValue(r.Id, out name)) continue;
-            r.Name = name;
+            Reading r;
+            if (!found.TryGetValue(c.Key, out r)) r = new Reading { Id = c.Key, Raw = -1, Glyph = Generic };
+            r.Name = c.Value;
             result.Add(r);
         }
         return result;
@@ -188,20 +192,23 @@ static class App
     {
         var readings = Read();
         drawnReadings = Fingerprint(readings);
-        readings.Sort((a, b) => a.Glyph.CompareTo(b.Glyph));
+        readings.Sort((a, b) => a.Raw < 0 != b.Raw < 0 ? (a.Raw < 0 ? 1 : -1) : a.Glyph.CompareTo(b.Glyph)); // no level: last
         var fg = LightTaskbar() ? 0x000000u : 0xFFFFFFu;
         var text = new StringBuilder();
         items = new List<Item>();
         foreach (var r in readings)
         {
-            bool low = r.Raw <= LowPercent;
-            items.Add(new Item { R = r, Text = r.Raw + (low ? "%!" : "%"), Color = low ? 0xFF4500u : fg });
             if (text.Length > 0) text.Append("\r\n");
-            text.AppendFormat("{0}: {1}%", r.Name, r.Raw);
+            text.AppendFormat("{0}: {1}", r.Name, r.Level);
+            if (r.Raw < 0) continue; // tooltip only
+            bool low = r.Raw <= LowPercent;
+            items.Add(new Item { R = r, Text = r.Level + (low ? "!" : ""), Color = low ? 0xFF4500u : fg });
             if (low) text.Append(", LOW");
             if (r.At != default(DateTime)) text.AppendFormat(", reported {0:HH:mm}", r.At);
         }
-        var ti = Tool(text.Length == 0 ? " " : text.ToString());
+        // Nothing reports a level: one plain icon, so there is still something to hover.
+        if (items.Count == 0 && readings.Count > 0) items.Add(new Item { R = new Reading { Glyph = Generic }, Text = "", Color = fg });
+        var ti = Tool(text.Length == 0 ? "No Bluetooth devices connected" : text.ToString());
         SendMessageW(tip, TTM_UPDATETIPTEXTW, IntPtr.Zero, ref ti);
         drawnH = -1;
         Reposition();
