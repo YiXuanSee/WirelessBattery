@@ -114,6 +114,9 @@ static partial class App
         if (Vertical() || packaged && FirstRun()) About(packaged);
         MSG m;
         while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessageW(ref m); }
+        // .NET still pumps messages while it shuts down: a hook event arriving then would call managed code and crash.
+        UnhookWinEvent(fgHook);
+        UnhookWinEvent(moveHook);
     }
 
     // ---------- data: straight from the devnode properties Windows keeps for each Bluetooth device ----------
