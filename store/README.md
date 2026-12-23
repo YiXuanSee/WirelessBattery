@@ -3,7 +3,7 @@
 The Store version is called Wireless Battery. `pack.cmd` builds it as `WirelessBattery.msix`; it needs the Windows SDK. No
 code-signing certificate is needed: the Store signs the package.
 
-For an update, raise `Version` in `AppxManifest.xml` (the last number stays 0) and run `pack.cmd`.
+For an update, raise `Version` in `AppxManifest.xml` (the last number stays 0) and `AssemblyVersion` in `Program.cs`, and run `pack.cmd`.
 
 ## The free trial
 

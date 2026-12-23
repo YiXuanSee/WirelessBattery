@@ -2,7 +2,7 @@
 
 This file provides guidance to coding agents, including Claude Code (claude.ai/code), when working with code in this repository.
 
-Wireless Battery (internal name: BtBattery) draws the battery levels of connected wireless devices on the Windows taskbar, left of the tray. It is one small exe, shipped both as a plain download and as a paid Microsoft Store package with a free trial.
+Wireless Battery (internal name: BtBattery) draws the battery levels of connected wireless devices on the Windows taskbar, left of the tray. It is one small exe, shipped both as its own installer on GitHub and as a paid Microsoft Store package with a free trial.
 
 ## Commands
 
@@ -28,7 +28,7 @@ store\pack.cmd                           # builds store\WirelessBattery.msix; ne
 
 ## Architecture
 
-Everything is in `static partial class App`: `Program.cs` holds the code, `Protocols.cs` only the protocol table.
+Everything is in `static partial class App`: `Program.cs` holds the code, `Protocols.cs` only the protocol table, `Setup.cs` installing and updating the GitHub version.
 
 **Two sources of readings, merged in `Read()`:**
 
@@ -43,17 +43,19 @@ A sleeping device doesn't answer, so the direct readers carry over its entry fro
 
 **Store and plain builds are the same exe.** `packaged` (package identity at run time) switches the behaviour: startup task instead of Run key, welcome message, licence check. Windows Runtime types may appear only in `QueryLicence()`, so the plain exe never loads them. The trial locks only once a known end date has passed (`Judge`, `TrialEnd`); any unclear licence answer must not lock, so paying users are never shut out.
 
+**Installer and updates (GitHub version).** The exe installs itself when its file name contains "Setup" (`SetupCommand`): per user, into `InstallDir`. Windows Settings calls it with `--modify` and `--uninstall`. A timer starts a short-lived `--update` process until that day's check got an answer; it follows `releases/latest` to the tag, silently swaps in a newer exe, and swaps back if that one crashes at once. Only the copy in `InstallDir` updates itself, never the Store version or a local build. Released copies rely on the tag format `v1.2.3`, the file name `WirelessBatterySetup.exe`, the exe's title and the repository address: changing one strands them. Don't move to an `.msi`: Windows can't roll back a failed silent per-user update, which leaves the app impossible to update or uninstall.
+
 ## Adding a device protocol
 
 Add a line to `Protocols.cs`; its header documents the format. Exact product ids win over `vendor:*`, and matching rows are tried in table order. With a captured reply, also add it to `$captures` in `test.ps1`. A level of 0 is treated as "asleep or unknown" except on the coarse scales (see `Match`).
 
-`test.ps1` calls `Bytes`, `Match`, `Judge`, `TrialEnd` and `TimeLeft` and reads `Protocols` by name through reflection, so renaming, overloading or changing the parameters of these breaks it.
+`test.ps1` calls `Bytes`, `Match`, `Judge`, `TrialEnd`, `TimeLeft` and `VersionOf` and reads `Protocols` by name through reflection, so renaming, overloading or changing the parameters of these breaks it.
 
 The table is adapted from Battery Hub (MIT); keep `THIRD-PARTY.txt`, which `pack.cmd` ships in the package.
 
 ## Store release
 
-Raise `Version` in `store/AppxManifest.xml` (the last number must stay 0), then run `store\pack.cmd`. Pushing the new `Version` also publishes a GitHub release. `store/README.md` has the local package test and its checklist. The trial can't be simulated locally; `test.ps1` checks only its rules.
+Raise `Version` in `store/AppxManifest.xml` (the last number must stay 0) and `AssemblyVersion` in `Program.cs` to the same number, then run `store\pack.cmd`. Pushing the new `Version` also publishes a GitHub release, which installed copies then install by themselves within a day. `store/README.md` has the local package test and its checklist. The trial can't be simulated locally; `test.ps1` checks only its rules.
 
 ## How to work
 
@@ -67,6 +69,6 @@ Raise `Version` in `store/AppxManifest.xml` (the last number must stay 0), then 
 
 - Code changes: run `build.cmd`, then `test.ps1`. Changes to `*.md` only need neither.
 - Small commits by topic, short one-line messages, **no `Co-Authored-By` or other trailer**. When splitting work into several commits, each one must build.
-- Push to `origin/main`, the default branch, and only when I ask. Run the checks before pushing: `.github/workflows/release.yml` repeats them on every push, and publishes a GitHub release with `BtBattery.exe` when `Version` in `store/AppxManifest.xml` has none yet.
+- Push to `origin/main`, the default branch, and only when I ask. Run the checks before pushing: `.github/workflows/release.yml` repeats them on every push, and publishes a GitHub release with `WirelessBatterySetup.exe` when `Version` in `store/AppxManifest.xml` has none yet.
 - A Store release is separate from a push: I upload the package to Partner Center myself.
 - Never include other sessions' uncommitted files without asking.

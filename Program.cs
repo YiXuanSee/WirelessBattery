@@ -16,6 +16,7 @@ using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("Wireless Battery")] // the name in Task Manager
+[assembly: AssemblyVersion("1.0.0.0")] // same as in store/AppxManifest.xml; test.ps1 checks
 
 static partial class App
 {
@@ -61,6 +62,7 @@ static partial class App
                 Console.WriteLine("{0,-30} {1,4}  glyph U+{2:X4}  {3}", r.Name, r.Level, (int)r.Glyph, r.At == default(DateTime) ? "no report time" : r.At.ToString("'reported' HH:mm:ss"));
             return;
         }
+        if (SetupCommand(args)) return;
         bool first;
         using (new Mutex(true, @"Local\BtBattery", out first))
             if (first) Run();
@@ -75,6 +77,7 @@ static partial class App
     static void Run()
     {
         SetStartup(true);
+        if (Installed()) RegisterUpdate();
         var icc = new INITCOMMONCONTROLSEX { dwSize = 8, dwICC = 0xFF };
         InitCommonControlsEx(ref icc);
         taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
@@ -107,6 +110,7 @@ static partial class App
         SetTimer(hwnd, (IntPtr)1, PollMs, IntPtr.Zero);
         SetTimer(hwnd, (IntPtr)4, ChangeMs, IntPtr.Zero);
         SetTimer(hwnd, (IntPtr)3, VisibilityMs, IntPtr.Zero);
+        SetTimer(hwnd, (IntPtr)5, UpdateMs, IntPtr.Zero);
         if (Vertical() || packaged && FirstRun()) About(packaged);
         MSG m;
         while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessageW(ref m); }
@@ -925,6 +929,7 @@ static partial class App
                     else if (shown && !trialEndTold && !aboutOpen) TrialEnded();
                     return IntPtr.Zero;
                 }
+                if (w == (IntPtr)5) { StartUpdate(); return IntPtr.Zero; }
                 // Same reason: between full refreshes, redraw only when a reading changed.
                 if (w == (IntPtr)4 && Fingerprint(Read()) == drawnReadings) return IntPtr.Zero;
                 if (w == (IntPtr)2) { KillTimer(h, w); directWake.Set(); }

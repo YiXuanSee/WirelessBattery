@@ -4,10 +4,14 @@ Previously known as BtBattery.
 
 Shows the battery level of connected wireless devices, on Bluetooth or a USB receiver, on the Windows taskbar, left of the tray.
 
-- **Download:** `BtBattery.exe` from the [latest release](https://github.com/YiXuanSee/WirelessBattery/releases/latest).
-- **Build:** run `build.cmd`. It uses the C# compiler that ships with Windows; nothing to install.
-- **Run:** start `BtBattery.exe`. This also registers it to start with Windows.
-- **Undo:** right-click it and choose "Exit and don't start with Windows".
+- **Install:** open `WirelessBatterySetup.exe` from the [latest release](https://github.com/YiXuanSee/WirelessBattery/releases/latest).
+  It needs no administrator rights, and the app then starts with Windows. The file isn't signed, so Windows may warn about it.
+- **Update:** by itself. It looks for a new release on GitHub once a day and installs it in the background.
+- **Repair or uninstall:** in Windows Settings > Apps > Installed apps, choose Modify or Uninstall. Opening the setup file again also offers both.
+- **Coming from the 1.0.0 `BtBattery.exe`:** install as above, then delete the old file.
+- **Stop it starting with Windows:** right-click it and choose "Exit and don't start with Windows".
+- **Build:** run `build.cmd`. It uses the C# compiler that ships with Windows; nothing to install. The built `BtBattery.exe`
+  runs without installing and doesn't update itself; a copy with "Setup" in its name is the installer.
 - **List readings:** `BtBattery.exe --check` prints each connected device.
   The prompt may return before the output; use `start /wait BtBattery.exe --check` in cmd to avoid that.
 
@@ -50,12 +54,12 @@ As of 24 December 2026. The other columns come from each project's README and la
 | USB receivers | Many | Many | Many, plus a setup scan for unknown ones | No |
 | Low battery | Turns orange | Turns red, notification | Notification | Turns red |
 | Battery history | No | Yes | Yes | Not stated |
-| Goes online | Never (Store version: licence check by Windows) | Update check, can be turned off; device requests you send | Update check and download | Update check, can be turned off |
+| Goes online | Daily update check and download (Store version: licence check by Windows) | Update check, can be turned off; device requests you send | Update check and download | Update check, can be turned off |
 | Windows versions | 10, 11 (1.0.0 also 7 and 8.1) | 10, 11 | 10, 11 | 11 |
 | Licence | MIT | GPL-3.0 | MIT | GPL-3.0 |
 
 **Pick another app** for low-battery notifications, battery history or levels on every monitor. Wireless Battery is for a small,
-read-only display that never goes online.
+read-only display.
 
 ## Limits
 

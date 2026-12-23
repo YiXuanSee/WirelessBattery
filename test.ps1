@@ -75,6 +75,10 @@ foreach ($e in @(@($true, $true, 5, 0, 5), @($false, $true, 0, 5, 5), @($false, 
 foreach ($t in @(@(168, '7 days'), @(167.5, '7 days'), @(24, '1 day'), @(23.5, '24 hours'), @(0.2, '1 hour'))) {
     Check "time left $($t[0])" (Call TimeLeft @([TimeSpan]::FromHours($t[0]))) $t[1]
 }
+# Updates: the version a release page is for, and one version number everywhere.
+$tag = 'https://github.com/YiXuanSee/WirelessBattery/releases/tag/'
+foreach ($u in @(@('v1.10.0', '1.10.0'), @('v1.2', ''), @('1.2.0', ''), @('v1.2.0/../x', ''), @('v1.2.0-beta', ''))) { Check "release $($u[0])" (Call VersionOf @(,"$tag$($u[0])")) $u[1] }
+Check 'version in Program.cs' $app.Assembly.GetName().Version ([xml](Get-Content "$PSScriptRoot\store\AppxManifest.xml")).Package.Identity.Version
 if ($fail) { exit 1 }
 $ids = ($rows | ForEach-Object { $_[2] -split ' ' | ForEach-Object { $v, $p = $_ -split ':'; $p -split ',' | ForEach-Object { "$v`:$_" } } } | Sort-Object -Unique).Count
 "OK: $($rows.Count) protocols, $ids device ids"
