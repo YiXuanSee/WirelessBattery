@@ -9,12 +9,13 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-static class App
+static partial class App
 {
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
@@ -74,7 +75,15 @@ static class App
         SendMessageW(tip, TTM_SETMAXTIPWIDTH, IntPtr.Zero, (IntPtr)800);
 
         // Own thread: a sleeping device never answers, and waiting for it would freeze the UI. The ChangeMs timer picks up the result.
-        new Thread(() => { while (true) { direct = ReadDirect(direct); directWake.WaitOne(DirectMs); } }) { IsBackground = true }.Start();
+        new Thread(() =>
+        {
+            while (true)
+            {
+                try { direct = ReadDirect(direct); }
+                catch (Exception) { } // a misbehaving device or driver must not take the app down: keep the last levels
+                directWake.WaitOne(DirectMs);
+            }
+        }) { IsBackground = true }.Start();
         Hook();
         Refresh();
         SetTimer(hwnd, (IntPtr)1, PollMs, IntPtr.Zero);
@@ -212,10 +221,11 @@ static class App
             try
             {
                 ReadStandard(path, previous, result);
-                if (path.IndexOf("vid_046d", StringComparison.OrdinalIgnoreCase) >= 0) ReadLogitech(path, previous, result);
+                if (path.IndexOf("vid_046d", StringComparison.OrdinalIgnoreCase) >= 0 && !InTable(path)) ReadLogitech(path, previous, result);
             }
             catch (IOException) { } // unplugged meanwhile
             catch (UnauthorizedAccessException) { }
+        ReadTable(previous, result);
         ReadXbox(result);
         return result;
     }
@@ -292,6 +302,244 @@ static class App
         return r;
     }
 
+    // ---------- the protocol table (Protocols.cs) ----------
+
+    class Collection { public string Path, Name; public int Vendor, Product, Page, Usage, Interface, In, Out, Feature; }
+
+    static Collection Open(string path)
+    {
+        using (var h = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+        {
+            var a = new HIDD_ATTRIBUTES { Size = 12 };
+            IntPtr data;
+            if (h.IsInvalid || !HidD_GetAttributes(h, ref a) || !HidD_GetPreparsedData(h, out data)) return null;
+            var caps = new ushort[32];
+            HidP_GetCaps(data, caps);
+            HidD_FreePreparsedData(data);
+            var name = new byte[254];
+            var mi = Regex.Match(path, "mi_([0-9a-f]{2})", RegexOptions.IgnoreCase);
+            return new Collection { Path = path, Vendor = a.Vendor, Product = a.Product, Usage = caps[0], Page = caps[1], In = caps[2], Out = caps[3], Feature = caps[4],
+                Interface = mi.Success ? Convert.ToInt32(mi.Groups[1].Value, 16) : -1,
+                Name = HidD_GetProductString(h, name, name.Length) ? Encoding.Unicode.GetString(name).Split('\0')[0].Trim() : "" };
+        }
+    }
+
+    static bool InTable(string path)
+    {
+        var c = Open(path);
+        return c != null && Rows(c).Count > 0;
+    }
+
+    // Exact ids win over "vendor:*".
+    static List<string[]> Rows(Collection c)
+    {
+        string vendor = c.Vendor.ToString("x4"), product = c.Product.ToString("x4");
+        List<string[]> exact = new List<string[]>(), any = new List<string[]>();
+        foreach (var p in Protocols)
+        {
+            var row = p.Split(new[] { '|' }, 6);
+            foreach (var ids in row[2].Split(' '))
+            {
+                if (!ids.StartsWith(vendor) || row.Length > 5 && !Regex.IsMatch(c.Name, row[5], RegexOptions.IgnoreCase)) continue;
+                if (ids.EndsWith("*")) any.Add(row);
+                else if (Array.IndexOf(ids.Substring(5).Split(','), product) >= 0) exact.Add(row);
+            }
+        }
+        return exact.Count > 0 ? exact : any;
+    }
+
+    static void ReadTable(List<Reading> previous, List<Reading> result)
+    {
+        var devices = new Dictionary<string, List<Collection>>(); // a device has several collections
+        foreach (var path in HidPaths())
+        {
+            var c = Open(path);
+            if (c == null || Rows(c).Count == 0) continue;
+            var id = Owner(path).Id;
+            if (!devices.ContainsKey(id)) devices[id] = new List<Collection>();
+            devices[id].Add(c);
+        }
+        foreach (var d in devices)
+        {
+            if (result.Exists(o => o.Id == d.Key)) continue;
+            var r = Ask(d.Value) ?? previous.Find(o => o.Id == d.Key); // asleep: keep the last level
+            if (r == null) continue;
+            r.Id = d.Key;
+            r.Bluetooth = Owner(d.Value[0].Path).Bluetooth;
+            result.Add(r);
+        }
+    }
+
+    static Reading Ask(List<Collection> device)
+    {
+        foreach (var row in Rows(device[0]))
+            foreach (var c in Pick(row[3], device))
+            {
+                int level = -1;
+                try { level = Run(row[4], c); }
+                catch (IOException) { } // this collection doesn't take the request: try the next
+                catch (UnauthorizedAccessException) { }
+                if (level < 0) continue;
+                // Receivers often have no real name.
+                bool named = c.Name != "" && !Regex.IsMatch(c.Name, "2\\.4|receiver|dongle|^usb|^wireless|^gaming", RegexOptions.IgnoreCase);
+                return new Reading { Name = named ? c.Name : row[0], Raw = level, At = DateTime.Now,
+                    Glyph = row[1] == "m" ? Mouse : row[1] == "k" ? Keyboard : row[1] == "h" ? Headset : Controller };
+            }
+        return null;
+    }
+
+    static List<Collection> Pick(string rules, List<Collection> device)
+    {
+        var picked = new List<Collection>();
+        foreach (var rule in rules.Split(' '))
+        {
+            var parts = rule.Split('&');
+            if (parts.Length > 1 && !device.Exists(c => Fits(parts[1], c))) continue;
+            foreach (var c in device) if (Fits(parts[0], c) && !picked.Contains(c)) picked.Add(c);
+        }
+        return picked;
+    }
+
+    static bool Fits(string rule, Collection c)
+    {
+        if (rule == "any") return true;
+        if (rule == "vendor") return c.Page >= 0xFF00;
+        var m = Regex.Match(rule, "^([0-9a-f]+)?(?:/([0-9a-f]+))?(?:@([0-9]+))?$");
+        return (!m.Groups[1].Success || Convert.ToInt32(m.Groups[1].Value, 16) == c.Page)
+            && (!m.Groups[2].Success || Convert.ToInt32(m.Groups[2].Value, 16) == c.Usage)
+            && (!m.Groups[3].Success || c.Interface < 0 || int.Parse(m.Groups[3].Value) == c.Interface);
+    }
+
+    // Level 0-100, or -1 when the device doesn't answer.
+    static int Run(string steps, Collection c)
+    {
+        int level = -1;
+        foreach (var step in steps.Split(';'))
+        {
+            var halves = step.Split('>');
+            string ask = halves[0].Trim(), reply = halves[1].Trim();
+            bool setFeature = ask.StartsWith("F") || ask.StartsWith("I"), getFeature = ask.StartsWith("F");
+            if (setFeature) ask = ask.Substring(1).Trim();
+            int size = setFeature ? c.Feature : c.Out;
+            var request = ask == "" ? null : Bytes(ask, size);
+            if (ask != "" && request == null || getFeature && c.Feature == 0) return -1; // reports of another size: not this protocol
+            level = getFeature ? AskFeature(c, request, reply) : AskReport(c, request, reply, setFeature);
+            if (level == NoMatch) return -1;
+        }
+        return level;
+    }
+
+    static int AskFeature(Collection c, byte[] request, string reply)
+    {
+        using (var h = OpenFeature(c.Path))
+            for (int send = 0; send < 2; send++)
+            {
+                if (h.IsInvalid || request != null && !HidD_SetFeature(h, request, request.Length)) return NoMatch;
+                for (int i = 0; i < 6; i++)
+                {
+                    if (request != null) Thread.Sleep(50);
+                    var a = new byte[c.Feature];
+                    a[0] = request != null ? request[0] : Convert.ToByte(reply.Substring(0, 2), 16);
+                    if (!HidD_GetFeature(h, a, a.Length)) return NoMatch;
+                    int level = Match(reply, a);
+                    if (level != NoMatch) return level;
+                }
+            }
+        return NoMatch;
+    }
+
+    static int AskReport(Collection c, byte[] request, string reply, bool setFeature)
+    {
+        if (c.In == 0) return NoMatch;
+        using (var h = CreateFileW(c.Path, request == null || setFeature ? 0x80000000 : 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero))
+        {
+            if (h.IsInvalid) return NoMatch;
+            using (var s = new FileStream(h, request == null || setFeature ? FileAccess.Read : FileAccess.ReadWrite, 8, true))
+            {
+                Task<int> pending = null;
+                var input = new byte[c.In];
+                for (int send = 0; send < 3; send++) // some receivers ignore a single request
+                {
+                    if (setFeature)
+                    {
+                        using (var f = OpenFeature(c.Path)) if (f.IsInvalid || !HidD_SetFeature(f, request, request.Length)) return NoMatch;
+                    }
+                    else if (request != null) { s.Write(request, 0, request.Length); s.Flush(); }
+                    var clock = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        if (pending == null) pending = s.ReadAsync(input, 0, input.Length);
+                        int left = 400 - (int)clock.ElapsedMilliseconds;
+                        try { if (left <= 0 || !pending.Wait(left)) break; }
+                        catch (AggregateException e) { throw new IOException("HID read failed", e); }
+                        var a = (byte[])input.Clone();
+                        pending = null;
+                        if (a[0] == 0) { a = new byte[input.Length - 1]; Array.Copy(input, 1, a, 0, a.Length); } // no report id
+                        int level = Match(reply, a);
+                        if (level != NoMatch) return level;
+                    }
+                }
+            }
+        }
+        return NoMatch;
+    }
+
+    // Windows keeps keyboards and mice to itself; feature reports work on those without asking for access.
+    static SafeFileHandle OpenFeature(string path)
+    {
+        var h = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        return h.IsInvalid ? CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero) : h;
+    }
+
+    // Request text to a report of this size; null when it doesn't fit.
+    static byte[] Bytes(string text, int size)
+    {
+        var b = new byte[size];
+        int i = 0;
+        foreach (var t in text.Split(' '))
+        {
+            if (t[0] == ':') { if (int.Parse(t.Substring(1)) != size) return null; }
+            else if (t[0] == '@') i = int.Parse(t.Substring(1));
+            else if (t == "+") { int sum = 0; foreach (var x in b) sum += x; b[size - 1] = (byte)sum; }
+            else if (i >= size) return null;
+            else b[i++] = Convert.ToByte(t, 16);
+        }
+        return b;
+    }
+
+    const int NoMatch = -2;
+
+    // Level 0-100; -1 when the reply fits a pattern without level; NoMatch when it is some other report.
+    static int Match(string pattern, byte[] a)
+    {
+        int i = 0, level = -1;
+        foreach (var t in pattern.Split(' '))
+        {
+            if (t[0] == '@') { i = int.Parse(t.Substring(1)); continue; }
+            if (i >= a.Length) return NoMatch;
+            int b = a[i++];
+            if (t == "..") continue;
+            if (t[0] == '!') { if (b == Convert.ToInt32(t.Substring(1), 16)) return NoMatch; continue; }
+            if (t[0] != '%') { if (b != Convert.ToInt32(t, 16)) return NoMatch; continue; }
+            var kind = t.Substring(1);
+            if (kind == "w" || kind == "V" || kind == "v")
+            {
+                if (i >= a.Length) return NoMatch;
+                int word = kind == "V" ? b << 8 | a[i++] : b | a[i++] << 8;
+                if (kind != "w" && (word < 2500 || word > 4500)) return NoMatch;
+                level = kind == "w" ? (word + 5) / 10 : FromVoltage(word);
+            }
+            else if (kind == "") level = b;
+            else if (kind == "m") level = b & 0x7F;
+            else if (kind == "a") level = ((b & 0x7F) - 1) * 5;
+            else if (kind == "n+") level = Math.Min((b & 0xF) * 10 + 5, 100);
+            else level = (int)Math.Round(b * 100.0 / int.Parse(kind));
+            // 0 nearly always means "asleep" or "unknown"; only coarse scales have a real 0.
+            if (level < 0 || level > 100 || level == 0 && kind != "4" && kind != "8" && kind != "a") return NoMatch;
+        }
+        return level;
+    }
+
     // Xbox-style controllers know only four steps.
     static void ReadXbox(List<Reading> result)
     {
@@ -346,6 +594,16 @@ static class App
         return (caps[1] == 0xFF00 || caps[1] == 0xFF43) && caps[2] == 20 && caps[3] == 20;
     }
 
+    // ponytail: one typical lithium curve for every model, so a few percent off; per-model curves if that matters.
+    static int FromVoltage(int mV)
+    {
+        int[] v = { 3500, 3579, 3646, 3671, 3717, 3751, 3778, 3811, 3859, 3922, 3989, 4067, 4186 }, p = { 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+        if (mV <= v[0]) return p[0];
+        for (int i = 1; i < v.Length; i++)
+            if (mV <= v[i]) return p[i - 1] + (p[i] - p[i - 1]) * (mV - v[i - 1]) / (v[i] - v[i - 1]);
+        return 100;
+    }
+
     class Hidpp : IDisposable
     {
         const byte SoftwareId = 0xB; // tags our queries, so replies to G HUB aren't mistaken for ours
@@ -380,16 +638,6 @@ static class App
             name = name.Trim('\0', ' ');
             if (name != "") r.Name = name;
             return r;
-        }
-
-        // ponytail: one typical lithium curve for every model, so a few percent off; per-model curves if that matters.
-        static int FromVoltage(int mV)
-        {
-            int[] v = { 3500, 3579, 3646, 3671, 3717, 3751, 3778, 3811, 3859, 3922, 3989, 4067, 4186 }, p = { 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
-            if (mV <= v[0]) return p[0];
-            for (int i = 1; i < v.Length; i++)
-                if (mV <= v[i]) return p[i - 1] + (p[i] - p[i - 1]) * (mV - v[i - 1]) / (v[i] - v[i - 1]);
-            return 100;
         }
 
         // Index of a feature on this device; 0: not supported, -1: no answer.
@@ -691,6 +939,7 @@ static class App
     delegate void WinEventFn(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
 
     struct DEVPROPKEY { public Guid fmtid; public uint pid; public DEVPROPKEY(string g, uint p) { fmtid = new Guid(g); pid = p; } }
+    struct HIDD_ATTRIBUTES { public int Size; public ushort Vendor, Product, Version; }
     struct XINPUT_BATTERY { public byte Type, Level; }
     struct RECT { public int Left, Top, Right, Bottom; }
     struct POINT { public int X, Y; }
@@ -714,6 +963,8 @@ static class App
     [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_Parent(out int parent, int dev, int flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_IDW(int dev, StringBuilder id, int len, int flags);
+    [DllImport("hid.dll")] static extern bool HidD_GetAttributes(SafeFileHandle h, ref HIDD_ATTRIBUTES a);
+    [DllImport("hid.dll")] static extern bool HidD_SetFeature(SafeFileHandle h, byte[] report, int len);
     [DllImport("hid.dll")] static extern bool HidD_GetInputReport(SafeFileHandle h, byte[] report, int len);
     [DllImport("hid.dll")] static extern bool HidD_GetFeature(SafeFileHandle h, byte[] report, int len);
     [DllImport("hid.dll")] static extern bool HidD_GetProductString(SafeFileHandle h, byte[] name, int len);
