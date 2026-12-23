@@ -21,7 +21,7 @@
   </Resources>
   <Applications>
     <Application Id="BtBattery" Executable="BtBattery.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="BtBattery" Description="Shows Bluetooth device battery levels on the taskbar"
+      <uap:VisualElements DisplayName="BtBattery" Description="Shows wireless device battery levels on the taskbar"
                           BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"/>
       <Extensions>
         <desktop:Extension Category="windows.startupTask" Executable="BtBattery.exe" EntryPoint="Windows.FullTrustApplication">

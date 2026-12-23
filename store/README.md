@@ -19,7 +19,7 @@ Turn on Developer Mode in Windows Settings, exit any running BtBattery, then in 
 Open BtBattery from Start and check that:
 
 - the levels appear left of the tray, and hovering lists every connected device
-- with Bluetooth off, a single icon appears and hovering says no devices are connected
+- with Bluetooth off, a single icon appears and hovering says no devices are connected (unplug USB receivers too)
 - right-click > "Startup settings..." opens Windows Settings, and BtBattery is listed there
 - it starts by itself after signing out and in
 
@@ -29,16 +29,16 @@ Remove it with `Get-AppxPackage *BtBattery* | Remove-AppxPackage`.
 
 **Category:** Utilities & tools
 
-**Short description:** See the battery level of your Bluetooth devices on the taskbar.
+**Short description:** See the battery level of your wireless devices on the taskbar.
 
 **Description:**
 
-BtBattery shows the battery level of your connected Bluetooth devices right on the Windows taskbar, next to the tray.
+BtBattery shows the battery level of your connected wireless devices right on the Windows taskbar, next to the tray.
 No clicking and no digging through Settings.
 
-It works with mice, keyboards, headsets and other Bluetooth devices, from any brand, that report their battery level to
-Windows. Hover to see every connected device and when it last reported. Devices that don't share a battery level with
-Windows are listed with a "-".
+It works with Bluetooth mice, keyboards, headsets and other devices, from any brand, that report their battery level. It
+also reads Logitech wireless devices on a USB receiver, Xbox controllers, and USB receivers with a standard battery
+report. Hover to see when each device last reported. Bluetooth devices that don't share a level are listed with a "-".
 
 BtBattery starts with Windows. You can turn that off in Settings > Apps > Startup.
 
@@ -47,7 +47,7 @@ Requires a taskbar at the bottom of the main display.
 **Features:**
 
 - Battery levels always visible on the taskbar
-- Bluetooth LE and classic devices
+- Bluetooth LE and classic devices, Logitech USB receivers, Xbox controllers
 - Low batteries (25% or less) turn orange with a "!"
 - Hides during fullscreen video and games
 - Light and dark taskbars
@@ -65,8 +65,8 @@ Requires a taskbar at the bottom of the main display.
 no personal device names or windows are visible.
 
 **Why runFullTrust is needed:** BtBattery is a Win32 desktop app. It reads Bluetooth battery levels through the Windows
-Configuration Manager API and draws a small window over the taskbar; neither is possible from an app container.
+Configuration Manager API, asks USB receivers for theirs over HID, and draws a small window over the taskbar; neither is possible from an app container.
 
 **Notes for certification:** BtBattery has no main window. After launch it appears on the taskbar, left of the tray.
-With no Bluetooth device connected it shows a single Bluetooth icon; hover for status, right-click for the menu.
+With no device connected it shows a single Bluetooth icon; hover for status, right-click for the menu.
 It needs a bottom taskbar on the primary display.

@@ -1,4 +1,4 @@
-// Shows the battery level of connected Bluetooth devices on the taskbar, left of the tray.
+// Shows the battery level of connected wireless devices on the taskbar, left of the tray.
 // C# 5 / .NET Framework 4.8 (built into Windows), Win32 only. Build with build.cmd.
 // Running it registers it to start with Windows; right-click it to undo.
 using System;
@@ -10,19 +10,22 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 static class App
 {
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
-    const int PollMs = 30000, ChangeMs = 5000, VisibilityMs = 1000;
-    const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Generic = '\uE702';
+    const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000;
+    const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Controller = '\uE7FC', Generic = '\uE702';
 
     class Reading
     {
-        public string Id, Name; public char Glyph; public int Raw; public DateTime At; // Raw < 0: connected, but Windows has no battery level
-        public string Level { get { return Raw < 0 ? "-" : Raw + "%"; } }
+        public string Id, Name; public bool Bluetooth; public char Glyph; public int Raw; public DateTime At; // Raw < 0: connected, but Windows has no battery level
+        public string Text; // for devices that only know a rough level
+        public string Level { get { return Raw < 0 ? "-" : Text ?? Raw + "%"; } }
     }
     class Item { public Reading R; public string Text; public uint Color; public int X0, X1; }
 
@@ -44,6 +47,7 @@ static class App
         {
             // A winexe has no console: borrow the caller's, unless output is already redirected to a file or pipe.
             if (GetFileType(GetStdHandle(-11)) == 0) AttachConsole(-1);
+            direct = ReadDirect(direct);
             foreach (var r in Read())
                 Console.WriteLine("{0,-30} {1,4}  glyph U+{2:X4}  {3}", r.Name, r.Level, (int)r.Glyph, r.At == default(DateTime) ? "no report time" : r.At.ToString("'reported' HH:mm:ss"));
             return;
@@ -69,6 +73,8 @@ static class App
         SendMessageW(tip, TTM_ADDTOOLW, IntPtr.Zero, ref ti);
         SendMessageW(tip, TTM_SETMAXTIPWIDTH, IntPtr.Zero, (IntPtr)800);
 
+        // Own thread: a sleeping device never answers, and waiting for it would freeze the UI. The ChangeMs timer picks up the result.
+        new Thread(() => { while (true) { direct = ReadDirect(direct); directWake.WaitOne(DirectMs); } }) { IsBackground = true }.Start();
         Hook();
         Refresh();
         SetTimer(hwnd, (IntPtr)1, PollMs, IntPtr.Zero);
@@ -92,7 +98,7 @@ static class App
     static readonly DEVPROPKEY ClassKey = new DEVPROPKEY("A45C254E-DF1C-4EFD-8020-67D146A850E0", 10);
     static readonly Guid KeyboardClass = new Guid("4d36e96b-e325-11ce-bfc1-08002be10318"), MouseClass = new Guid("4d36e96f-e325-11ce-bfc1-08002be10318"),
         MediaClass = new Guid("4d36e96c-e325-11ce-bfc1-08002be10318"), AudioEndpointClass = new Guid("c166523c-fe0c-4a94-a586-f1a80cfbbf3e");
-    static readonly byte[] buf = new byte[1024];
+    [ThreadStatic] static byte[] buf; // Prop's result; the UI and the direct reader each have their own
 
     static List<Reading> Read()
     {
@@ -125,6 +131,17 @@ static class App
             r.Name = c.Value;
             result.Add(r);
         }
+        foreach (var d in direct)
+        {
+            if (d.Bluetooth)
+            {
+                // Windows' own level wins; ours only fills the gap, and only while the device is connected.
+                var known = result.Find(o => o.Id == d.Id);
+                if (known != null && known.Raw < 0) { known.Raw = d.Raw; known.At = d.At; if (d.Glyph != Generic) known.Glyph = d.Glyph; }
+            }
+            // An Xbox controller on Bluetooth is already listed by Windows.
+            else if (d.Text == null || !result.Exists(o => o.Name.IndexOf("Xbox", StringComparison.OrdinalIgnoreCase) >= 0 && o.Raw >= 0)) result.Add(d);
+        }
         return result;
     }
 
@@ -140,6 +157,7 @@ static class App
 
     static int Prop(int dev, DEVPROPKEY key)
     {
+        if (buf == null) buf = new byte[1024];
         int type, size = buf.Length;
         return CM_Get_DevNode_PropertyW(dev, ref key, out type, buf, ref size, 0) == 0 ? size : -1;
     }
@@ -181,6 +199,231 @@ static class App
         } while (CM_Get_Sibling(out child, child, 0) == 0);
     }
 
+    // ---------- data: devices Windows keeps no battery level for (USB receivers mostly); ask them directly ----------
+
+    static volatile List<Reading> direct = new List<Reading>();
+    static readonly AutoResetEvent directWake = new AutoResetEvent(false);
+
+    // Runs off the UI thread. Only sends queries, never changes a device setting.
+    static List<Reading> ReadDirect(List<Reading> previous)
+    {
+        var result = new List<Reading>();
+        foreach (var path in HidPaths())
+            try
+            {
+                ReadStandard(path, previous, result);
+                if (path.IndexOf("vid_046d", StringComparison.OrdinalIgnoreCase) >= 0) ReadLogitech(path, previous, result);
+            }
+            catch (IOException) { } // unplugged meanwhile
+            catch (UnauthorizedAccessException) { }
+        ReadXbox(result);
+        return result;
+    }
+
+    // Any brand that declares a battery the way the HID standard describes it.
+    static void ReadStandard(string path, List<Reading> previous, List<Reading> result)
+    {
+        using (var h = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) // no access needed for this; keyboards and mice refuse any
+        {
+            IntPtr data;
+            if (h.IsInvalid || !HidD_GetPreparsedData(h, out data)) return;
+            try
+            {
+                var caps = new ushort[32];
+                HidP_GetCaps(data, caps);
+                if (caps[1] == 0x0D) return; // touchscreens declare a battery for a pen that may not exist
+                foreach (int type in new[] { 0, 2 }) // input, feature
+                {
+                    ushort count = caps[type == 0 ? 24 : 30], length = caps[type == 0 ? 2 : 4];
+                    if (count == 0 || length == 0) continue;
+                    var values = new byte[count * 72]; // HIDP_VALUE_CAPS
+                    if (HidP_GetValueCaps(type, values, ref count, data) != HIDP_SUCCESS) continue;
+                    for (int o = 0; o < count * 72; o += 72)
+                    {
+                        ushort page = BitConverter.ToUInt16(values, o), usage = BitConverter.ToUInt16(values, o + 56);
+                        // Battery Strength, or Relative / Absolute State Of Charge
+                        if (!(page == 0x06 && usage == 0x20 || page == 0x85 && (usage == 0x64 || usage == 0x65))) continue;
+                        var r = Owner(path);
+                        if (result.Exists(x => x.Id == r.Id)) return;
+                        var report = new byte[length];
+                        report[0] = values[o + 2];
+                        int min = BitConverter.ToInt32(values, o + 40), max = BitConverter.ToInt32(values, o + 44), v;
+                        bool ok = type == 0 ? HidD_GetInputReport(h, report, length) : HidD_GetFeature(h, report, length);
+                        if (ok && max > min && HidP_GetUsageValue(type, page, 0, usage, out v, data, report, length) == HIDP_SUCCESS && v > min && v <= max) // min: usually "unknown"
+                        {
+                            r.Raw = page == 0x85 ? Math.Min(v, 100) : (int)Math.Round((v - min) * 100.0 / (max - min));
+                            r.At = DateTime.Now;
+                            var name = new byte[254];
+                            r.Name = HidD_GetProductString(h, name, name.Length) ? Encoding.Unicode.GetString(name).Split('\0')[0].Trim() : "";
+                            if (r.Name == "") r.Name = "USB device";
+                        }
+                        else if ((r = previous.Find(x => x.Id == r.Id)) == null) continue;
+                        result.Add(r);
+                        return;
+                    }
+                }
+            }
+            finally { HidD_FreePreparsedData(data); }
+        }
+    }
+
+    // The physical device behind a HID interface: its Bluetooth address, or else its topmost USB node.
+    static Reading Owner(string path)
+    {
+        var r = new Reading { Id = path, Glyph = Generic };
+        int dev;
+        // \\?\hid#vid_1234&pid_5678#instance#{interface class} -> hid\vid_1234&pid_5678\instance
+        if (CM_Locate_DevNodeW(out dev, path.Substring(4, path.LastIndexOf('#') - 4).Replace('#', '\\'), 0) != 0) return r;
+        int top = dev;
+        do
+        {
+            var aep = PropString(dev, AepIdKey);
+            if (aep != null) { r.Id = aep; r.Bluetooth = true; top = dev; break; }
+            var id = new StringBuilder(201);
+            if (CM_Get_Device_IDW(dev, id, 201, 0) != 0) break;
+            if (id.ToString().StartsWith(@"USB\VID_", StringComparison.OrdinalIgnoreCase))
+            {
+                r.Id = id.ToString();
+                top = dev;
+                if (r.Id.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase) < 0) break;
+            }
+        } while (CM_Get_Parent(out dev, dev, 0) == 0);
+        r.Glyph = Glyph(top);
+        return r;
+    }
+
+    // Xbox-style controllers know only four steps.
+    static void ReadXbox(List<Reading> result)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            XINPUT_BATTERY b;
+            if (XInputGetBatteryInformation(i, 0, out b) != 0 || b.Type == 0 || b.Type == 1 || b.Type == 0xFF || b.Level > 3) continue; // absent, wired, unknown
+            result.Add(new Reading { Id = "xinput" + i, Name = "Xbox controller " + (i + 1), Glyph = Controller, At = DateTime.Now,
+                Raw = new[] { 5, 25, 60, 100 }[b.Level], Text = new[] { "Empty", "Low", "Medium", "Full" }[b.Level] });
+        }
+    }
+
+    // Logitech receivers and gaming devices: HID++ 2.0.
+    static void ReadLogitech(string path, List<Reading> previous, List<Reading> result)
+    {
+        using (var h = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero)) // read+write, shared, OPEN_EXISTING, overlapped
+        {
+            if (h.IsInvalid || !IsHidpp(h)) return;
+            using (var hid = new Hidpp(h))
+                foreach (byte slot in new byte[] { 1, 2, 3, 4, 5, 6, 0xFF }) // paired to a receiver, or 0xFF: plugged in directly
+                {
+                    var id = path + "#" + slot;
+                    var old = previous.Find(o => o.Id == id);
+                    // A sleeping device doesn't answer: keep its last level, the tooltip says how old it is.
+                    var r = hid.Read(slot) ?? old;
+                    if (r == null) continue;
+                    if (r.Name == null) { r.Name = old == null ? "Logitech device" : old.Name; if (old != null) r.Glyph = old.Glyph; }
+                    r.Id = id;
+                    result.Add(r);
+                }
+        }
+    }
+
+    static string[] HidPaths()
+    {
+        var hid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030"); // GUID_DEVINTERFACE_HID
+        int len;
+        if (CM_Get_Device_Interface_List_SizeW(out len, ref hid, null, 0) != 0) return new string[0];
+        var chars = new byte[len * 2];
+        if (CM_Get_Device_Interface_ListW(ref hid, null, chars, len, 0) != 0) return new string[0];
+        return Encoding.Unicode.GetString(chars).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    // The vendor collection carrying 20-byte HID++ messages.
+    static bool IsHidpp(SafeFileHandle h)
+    {
+        IntPtr data;
+        if (!HidD_GetPreparsedData(h, out data)) return false;
+        var caps = new ushort[32]; // HIDP_CAPS: usage, usage page, input length, output length, ...
+        HidP_GetCaps(data, caps);
+        HidD_FreePreparsedData(data);
+        return (caps[1] == 0xFF00 || caps[1] == 0xFF43) && caps[2] == 20 && caps[3] == 20;
+    }
+
+    class Hidpp : IDisposable
+    {
+        const byte SoftwareId = 0xB; // tags our queries, so replies to G HUB aren't mistaken for ours
+        readonly FileStream s;
+        readonly byte[] input = new byte[20];
+        Task<int> pending;
+        public Hidpp(SafeFileHandle h) { s = new FileStream(h, FileAccess.ReadWrite, 20, true); }
+        public void Dispose() { s.Dispose(); }
+
+        public Reading Read(byte slot)
+        {
+            int f, raw = -1;
+            byte[] a = null;
+            if ((f = Feature(slot, 0x1004)) > 0) { if ((a = Ask(slot, f, 1)) != null) raw = a[0]; }
+            else if (f < 0) return null; // nobody there: don't wait for the other questions
+            else if ((f = Feature(slot, 0x1000)) > 0) { if ((a = Ask(slot, f, 0)) != null) raw = a[0]; }
+            else if ((f = Feature(slot, 0x1001)) > 0) { if ((a = Ask(slot, f, 0)) != null) raw = FromVoltage(a[0] << 8 | a[1]); }
+            if (a == null) return null;
+            var r = new Reading { Glyph = Generic, Raw = raw == 0 || raw > 100 ? -1 : raw, At = DateTime.Now }; // 0: unknown
+            int n = Feature(slot, 0x0005);
+            if (n <= 0) return r;
+            var type = Ask(slot, n, 2);
+            if (type != null) r.Glyph = type[0] == 0 ? Keyboard : type[0] == 3 ? Mouse : type[0] == 8 ? Headset : Generic;
+            var count = Ask(slot, n, 0);
+            var name = "";
+            while (count != null && name.Length < count[0])
+            {
+                var part = Ask(slot, n, 1, (byte)name.Length);
+                if (part == null) break;
+                name += Encoding.ASCII.GetString(part, 0, Math.Min(16, count[0] - name.Length));
+            }
+            name = name.Trim('\0', ' ');
+            if (name != "") r.Name = name;
+            return r;
+        }
+
+        // ponytail: one typical lithium curve for every model, so a few percent off; per-model curves if that matters.
+        static int FromVoltage(int mV)
+        {
+            int[] v = { 3500, 3579, 3646, 3671, 3717, 3751, 3778, 3811, 3859, 3922, 3989, 4067, 4186 }, p = { 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+            if (mV <= v[0]) return p[0];
+            for (int i = 1; i < v.Length; i++)
+                if (mV <= v[i]) return p[i - 1] + (p[i] - p[i - 1]) * (mV - v[i - 1]) / (v[i] - v[i - 1]);
+            return 100;
+        }
+
+        // Index of a feature on this device; 0: not supported, -1: no answer.
+        int Feature(byte slot, int id)
+        {
+            var a = Ask(slot, 0, 0, (byte)(id >> 8), (byte)id);
+            return a == null ? -1 : a[0];
+        }
+
+        byte[] Ask(byte slot, int feature, int function, byte p0 = 0, byte p1 = 0)
+        {
+            var q = new byte[20];
+            q[0] = 0x11; q[1] = slot; q[2] = (byte)feature; q[3] = (byte)(function << 4 | SoftwareId); q[4] = p0; q[5] = p1;
+            s.Write(q, 0, 20);
+            s.Flush();
+            var clock = Stopwatch.StartNew();
+            while (true)
+            {
+                if (pending == null) pending = s.ReadAsync(input, 0, 20);
+                int left = 500 - (int)clock.ElapsedMilliseconds;
+                try { if (left <= 0 || !pending.Wait(left)) return null; } // the unfinished read serves the next question
+                catch (AggregateException e) { throw new IOException("HID read failed", e); }
+                var a = (byte[])input.Clone();
+                pending = null;
+                if (a[0] != 0x11 || a[1] != slot) continue;
+                if (a[2] == 0xFF && a[3] == q[2] && a[4] == q[3]) return null; // error reply
+                if (a[2] != q[2] || a[3] != q[3]) continue;
+                var result = new byte[16];
+                Array.Copy(a, 4, result, 0, 16);
+                return result;
+            }
+        }
+    }
+
     // ---------- UI ----------
 
     static string Fingerprint(List<Reading> readings)
@@ -211,7 +454,7 @@ static class App
         // Nothing reports a level: one plain icon, so there is still something to hover.
         // The Store build shows it even with no device: opening an app from Start must visibly do something.
         if (items.Count == 0 && (readings.Count > 0 || packaged)) items.Add(new Item { R = new Reading { Glyph = Generic }, Text = "", Color = fg });
-        var ti = Tool(text.Length == 0 ? "No Bluetooth devices connected" : text.ToString());
+        var ti = Tool(text.Length == 0 ? "No devices connected" : text.ToString());
         SendMessageW(tip, TTM_UPDATETIPTEXTW, IntPtr.Zero, ref ti);
         drawnH = -1;
         Reposition();
@@ -356,7 +599,7 @@ static class App
                 }
                 // Same reason: between full refreshes, redraw only when a reading changed.
                 if (w == (IntPtr)4 && Fingerprint(Read()) == drawnReadings) return IntPtr.Zero;
-                if (w == (IntPtr)2) KillTimer(h, w);
+                if (w == (IntPtr)2) { KillTimer(h, w); directWake.Set(); }
                 if (!IsWindow(tray)) Hook();
                 Refresh();
                 return IntPtr.Zero;
@@ -392,7 +635,7 @@ static class App
         SetForegroundWindow(hwnd);
         int cmd = TrackPopupMenu(m, 0x100 | 0x2, pt.X, pt.Y, 0, hwnd, IntPtr.Zero); // TPM_RETURNCMD | TPM_RIGHTBUTTON
         DestroyMenu(m);
-        if (cmd == 1) Refresh();
+        if (cmd == 1) { directWake.Set(); Refresh(); }
         if (cmd == 2 && packaged) { Process.Start("ms-settings:startupapps"); return; }
         if (cmd == 2) SetStartup(false);
         if (cmd >= 2) DestroyWindow(hwnd);
@@ -434,6 +677,7 @@ static class App
 
     // ---------- Win32 ----------
 
+    const int HIDP_SUCCESS = 0x110000;
     const uint WS_POPUP = 0x80000000, TTS_ALWAYSTIP = 0x1, TTS_NOPREFIX = 0x2;
     const uint WS_EX_LAYERED = 0x80000, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 0x8;
     const uint WM_DESTROY = 0x2, WM_SETTINGCHANGE = 0x1A, WM_MOUSEACTIVATE = 0x21, WM_DISPLAYCHANGE = 0x7E, WM_TIMER = 0x113,
@@ -447,6 +691,7 @@ static class App
     delegate void WinEventFn(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
 
     struct DEVPROPKEY { public Guid fmtid; public uint pid; public DEVPROPKEY(string g, uint p) { fmtid = new Guid(g); pid = p; } }
+    struct XINPUT_BATTERY { public byte Type, Level; }
     struct RECT { public int Left, Top, Right, Bottom; }
     struct POINT { public int X, Y; }
     struct SIZE { public int cx, cy; }
@@ -463,6 +708,20 @@ static class App
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_ListW(string filter, byte[] buffer, int len, int flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out int dev, string id, int flags);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_DevNode_PropertyW(int dev, ref DEVPROPKEY key, out int type, byte[] buffer, ref int size, int flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out int len, ref Guid cls, string id, int flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_ListW(ref Guid cls, string id, byte[] buffer, int len, int flags);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr data);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
+    [DllImport("cfgmgr32.dll")] static extern int CM_Get_Parent(out int parent, int dev, int flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_IDW(int dev, StringBuilder id, int len, int flags);
+    [DllImport("hid.dll")] static extern bool HidD_GetInputReport(SafeFileHandle h, byte[] report, int len);
+    [DllImport("hid.dll")] static extern bool HidD_GetFeature(SafeFileHandle h, byte[] report, int len);
+    [DllImport("hid.dll")] static extern bool HidD_GetProductString(SafeFileHandle h, byte[] name, int len);
+    [DllImport("hid.dll")] static extern int HidP_GetValueCaps(int type, [Out] byte[] caps, ref ushort count, IntPtr data);
+    [DllImport("hid.dll")] static extern int HidP_GetUsageValue(int type, ushort page, ushort link, ushort usage, out int value, IntPtr data, byte[] report, int len);
+    [DllImport("xinput1_4.dll")] static extern int XInputGetBatteryInformation(int user, byte devType, out XINPUT_BATTERY info);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, [Out] ushort[] caps);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_Child(out int child, int dev, int flags);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_Sibling(out int sibling, int dev, int flags);
 

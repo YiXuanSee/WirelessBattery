@@ -1,6 +1,6 @@
 # BtBattery
 
-Shows the battery level of connected Bluetooth devices on the Windows taskbar, left of the tray.
+Shows the battery level of connected wireless devices, on Bluetooth or a USB receiver, on the Windows taskbar, left of the tray.
 
 - **Build:** run `build.cmd`. It uses the C# compiler that ships with Windows; nothing to install.
 - **Run:** start `BtBattery.exe`. This also registers it to start with Windows.
@@ -12,12 +12,20 @@ A level at or below 25% turns orange with a `!`. Change `LowPercent` in `Program
 
 ## Which devices work
 
-Any brand or model, Bluetooth LE or classic. Hover to see every connected device; the taskbar shows those whose
-battery level Windows knows, and the rest are listed with a `-`. If Windows Settings shows no battery for a device, BtBattery can't either: some devices
-don't report one, or only report it to their maker's own app.
+- **Bluetooth**, LE or classic, any brand: the level Windows knows, or else the one the device declares over HID.
+- **USB receivers**, any brand, if the device declares a standard HID battery.
+- **Logitech** receivers and gaming devices (HID++ 2.0). Models that only report a voltage get an estimated level.
+- **Xbox controllers**: Empty, Low, Medium or Full; they report nothing finer.
+
+Hover to see every connected Bluetooth device; those without a known level are listed with a `-`.
+
+Other makers' receivers (Razer, Corsair, SteelSeries, ...) that use a private protocol don't show up: each one needs
+its own code, like `ReadLogitech` in `Program.cs`.
 
 ## Limits
 
 - Only a taskbar at the bottom of the primary monitor.
 - Shows exactly what the device last reported, within about 5 seconds. How often a device reports is up to the device;
   hover to see when it last did.
+- Devices on a USB receiver are asked once a minute. A sleeping one keeps its last level; if it was already asleep when
+  BtBattery started, it appears within a minute of waking up.
