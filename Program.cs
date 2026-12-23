@@ -3,6 +3,7 @@
 // Running it registers it to start with Windows; right-click it to undo.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -31,6 +32,7 @@ static class App
     static bool shown;
     static string drawnReadings;
     static uint taskbarCreated;
+    static readonly bool packaged = IsPackaged();
     static readonly Dictionary<string, char> glyphs = new Dictionary<string, char>();
     static readonly WndProcFn wndProc = WindowProc;     // delegates handed to native code must stay referenced
     static readonly WinEventFn winEvent = OnWinEvent;
@@ -207,7 +209,8 @@ static class App
             if (r.At != default(DateTime)) text.AppendFormat(", reported {0:HH:mm}", r.At);
         }
         // Nothing reports a level: one plain icon, so there is still something to hover.
-        if (items.Count == 0 && readings.Count > 0) items.Add(new Item { R = new Reading { Glyph = Generic }, Text = "", Color = fg });
+        // The Store build shows it even with no device: opening an app from Start must visibly do something.
+        if (items.Count == 0 && (readings.Count > 0 || packaged)) items.Add(new Item { R = new Reading { Glyph = Generic }, Text = "", Color = fg });
         var ti = Tool(text.Length == 0 ? "No Bluetooth devices connected" : text.ToString());
         SendMessageW(tip, TTM_UPDATETIPTEXTW, IntPtr.Zero, ref ti);
         drawnH = -1;
@@ -382,7 +385,7 @@ static class App
     {
         var m = CreatePopupMenu();
         AppendMenuW(m, 0, (IntPtr)1, "Refresh now");
-        AppendMenuW(m, 0, (IntPtr)2, "Exit and don't start with Windows");
+        AppendMenuW(m, 0, (IntPtr)2, packaged ? "Startup settings..." : "Exit and don't start with Windows");
         AppendMenuW(m, 0, (IntPtr)3, "Exit");
         POINT pt;
         GetCursorPos(out pt);
@@ -390,12 +393,20 @@ static class App
         int cmd = TrackPopupMenu(m, 0x100 | 0x2, pt.X, pt.Y, 0, hwnd, IntPtr.Zero); // TPM_RETURNCMD | TPM_RIGHTBUTTON
         DestroyMenu(m);
         if (cmd == 1) Refresh();
+        if (cmd == 2 && packaged) { Process.Start("ms-settings:startupapps"); return; }
         if (cmd == 2) SetStartup(false);
         if (cmd >= 2) DestroyWindow(hwnd);
     }
 
+    static bool IsPackaged()
+    {
+        int len = 0;
+        return GetCurrentPackageFullName(ref len, null) != 15700; // APPMODEL_ERROR_NO_PACKAGE
+    }
+
     static void SetStartup(bool on)
     {
+        if (packaged) return; // Run-key writes are private to the package; store/AppxManifest.xml declares a startup task instead
         // Policy may lock the Run key; showing batteries matters more than autostart.
         try
         {
@@ -492,6 +503,7 @@ static class App
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("comctl32.dll")] static extern bool InitCommonControlsEx(ref INITCOMMONCONTROLSEX icc);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetCurrentPackageFullName(ref int len, StringBuilder name);
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);
     [DllImport("kernel32.dll")] static extern int GetFileType(IntPtr h);
