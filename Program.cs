@@ -16,7 +16,7 @@ using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("Wireless Battery")] // the name in Task Manager
-[assembly: AssemblyVersion("1.1.0.0")] // same as in store/AppxManifest.xml; test.ps1 checks
+[assembly: AssemblyVersion("1.2.0.0")] // same as in store/AppxManifest.xml; test.ps1 checks
 
 static partial class App
 {
