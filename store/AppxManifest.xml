@@ -7,7 +7,7 @@
          xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap desktop rescap">
-  <Identity Name="Coffeemou.BtBattery" Publisher="CN=132B3FD5-8791-45AA-A6CB-30F3B22A8230" Version="1.2.0.0" ProcessorArchitecture="neutral"/>
+  <Identity Name="Coffeemou.BtBattery" Publisher="CN=132B3FD5-8791-45AA-A6CB-30F3B22A8230" Version="1.2.1.0" ProcessorArchitecture="neutral"/>
   <Properties>
     <DisplayName>Wireless Battery</DisplayName>
     <PublisherDisplayName>Coffeemou</PublisherDisplayName>

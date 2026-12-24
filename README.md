@@ -49,7 +49,7 @@ this app. The rest of the table follows published protocols and has not been tri
 
 As of 24 December 2026. The other columns come from each project's README and latest release (for Pips, also its source), not from testing.
 
-| | Wireless Battery 1.2.0 | [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) 1.1.5 | [Battery Hub](https://github.com/battery-hub/battery-hub) 2.1.3 | [Pips](https://github.com/a-mayur/pips) 1.0.5 |
+| | Wireless Battery 1.2.1 | [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) 1.1.5 | [Battery Hub](https://github.com/battery-hub/battery-hub) 2.1.3 | [Pips](https://github.com/a-mayur/pips) 1.0.5 |
 |---|---|---|---|---|
 | Windows download | 110 KB installer | 2.4 MB zip or 3.9 MB installer | 113 MB installer | 539 KB exe |
 | Levels shown | On the taskbar | On the taskbar or as tray icons | Tray icons and a dashboard | On the taskbar |
