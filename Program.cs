@@ -25,7 +25,7 @@ static partial class App
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
     const int PillAlpha = 204; // 0-255, how solid the background behind the levels is
-    const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000;
+    const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000, SettleMs = 25, SettleChecks = 20;
     const int StackBytes = 256 * 1024; // .NET takes the whole stack of a thread at once, 1 MB by default
     const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Controller = '\uE7FC', Generic = '\uE702';
 
@@ -41,6 +41,7 @@ static partial class App
     static List<Item> items = new List<Item>();
     static int drawnH = -1, drawnDpi, width;
     static bool shown;
+    static int settle; // checks left after a window switch
     static string drawnReadings;
     static uint taskbarCreated, aboutMessage;
     static string status = ""; // the tooltip text
@@ -757,6 +758,8 @@ static partial class App
     {
         if (ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != 0 || (w != tray && w != notify))) return;
         Reposition();
+        // Start over a fullscreen game: Windows brings the taskbar back 50-100 ms after this event and sends no other one.
+        if (ev == EVENT_SYSTEM_FOREGROUND) { settle = SettleChecks; SetTimer(hwnd, (IntPtr)6, SettleMs, IntPtr.Zero); }
     }
 
     static volatile int widgets; // from the left edge of the Widgets (weather) button to the tray; 0: not between us and the tray
@@ -803,6 +806,7 @@ static partial class App
         int state;
         return items.Count > 0 && IsWindow(tray) && !Vertical() && GetWindowRect(tray, out tb)
             && tb.Top < GetSystemMetrics(1) - 2 // SM_CYSCREEN; an auto-hidden taskbar slides off-screen
+            && (GetWindowLongW(tray, -20) & WS_EX_TOPMOST) != 0 // GWL_EXSTYLE; behind a fullscreen app it is not topmost, and raised after us it would cover us
             && (SHQueryUserNotificationState(out state) != 0 || state < 2 || state > 4); // 2-4: fullscreen/presentation
     }
 
@@ -930,6 +934,13 @@ static partial class App
                     // Only while visible: never over a fullscreen game or presentation.
                     if (licence.State != Entitlement.Expired) trialEndTold = false;
                     else if (shown && !trialEndTold && !aboutOpen) TrialEnded();
+                    return IntPtr.Zero;
+                }
+                if (w == (IntPtr)6)
+                {
+                    RECT tb;
+                    if (--settle <= 0) KillTimer(h, w);
+                    if (ShouldShow(out tb) != shown) Reposition();
                     return IntPtr.Zero;
                 }
                 if (w == (IntPtr)5) { StartUpdate(); return IntPtr.Zero; }
@@ -1252,6 +1263,7 @@ static partial class App
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr h, int i);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
