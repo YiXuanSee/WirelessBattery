@@ -18,6 +18,9 @@ Shows the battery level of connected wireless devices, on Bluetooth or a USB rec
 
 A level at or below 25% turns orange with a `!`. Change `LowPercent` in `Program.cs` to adjust it.
 
+A charging device turns green with a bolt on its icon, if it says that it is charging. Bluetooth devices mostly don't: Windows
+keeps only their level. Neither do Xbox controllers, nor the brands whose charging state needs a separate query, such as Razer.
+
 ## Which Windows versions
 
 Windows 10 version 1903 or later, and Windows 11.

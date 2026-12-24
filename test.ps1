@@ -24,18 +24,20 @@ foreach ($r in $rows) {
         $size = if ($ask -match ':(\d+)') { [int]$Matches[1] } else { 128 }
         if ($ask -and !(Call Bytes @($ask, $size))) { Check "$($r[0]) request" 'null' 'bytes' }
         [void](Call Match @($reply, (New-Object byte[] 128)))
+        foreach ($t in $reply -split ' ') { if ($t -notmatch '^(\.\.|@\d+|[!=&]?[0-9a-f]{2}|%(\d+|m|a|n\+|w|V|v)?)$') { Check "$($r[0]) reply" $t 'a known token' } }
     }
     if ($steps[-1] -notmatch '%') { Check "$($r[0]) level" 'none' '%' }
 }
 
-# Captured replies: product id, report bytes, level.
+# Captured replies: product id, report bytes, level (+256: charging).
 $captures = @(
     @('05ac:024f', '20 01 00 1f', 31),                      # this repository's own dongle
     @('05ac:024f', '20 01 00 5c', 92),                      # AJAZZ AK820 MAX
     @('046a:0330', '08 04 00 00 00 02 5f 00 0f f4', 95),    # Compx mouse receiver
     @('25a7:2420', '00 01 3a 00 01', 58),                   # Akko receiver
     @('3151:4011', '00 34 00 01 01 01 01', -2),             # MonsGeek: byte 2 = 0 is "no answer from the keyboard"
-    @('3151:4011', '00 34 34 01 01 01 01', 52)
+    @('3151:4011', '00 34 34 01 01 01 01', 52),
+    @('33e4:3617', '00 a1 00 02 02 00 83 01 60', (256 + 96)) # charging; from a WLmouse with the same protocol
 )
 foreach ($c in $captures) {
     $vendor, $product = $c[0] -split ':'
@@ -46,9 +48,16 @@ foreach ($c in $captures) {
 }
 
 # Level formats.
-foreach ($t in @(@('%4', '02', 50), @('%255', '80', 50), @('%m', 'd5', 85), @('%a', '15', 100), @('%n+', '17', 75), @('%w', 'e8 03', 100), @('%V', '0e e3', 50), @('%v', 'e3 0e', 50), @('!01 %', '01 32', -2), @('%', '65', -2))) {
+foreach ($t in @(@('%4', '02', 50), @('%255', '80', 50), @('%m', 'd5', 85), @('%a', '15', 100), @('%n+', '17', 75), @('%w', 'e8 03', 100), @('%V', '0e e3', 50), @('%v', 'e3 0e', 50), @('!01 %', '01 32', -2), @('%', '65', -2),
+    # charging: +256, but not when full; a reply without that byte still has its level
+    @('% =01', '32 01', 306), @('% =01', '32 02', 50), @('% =01', '64 01', 100), @('% =01', '32', 50), @('%m @0 &80', 'd5', 341), @('%m @0 &80', '55', 85), @('% @1 =01 @1 =02', '32 02', 306))) {
     $frame = [byte[]]($t[1] -split ' ' | ForEach-Object { [Convert]::ToByte($_, 16) })
     Check $t[0] (Call Match @($t[0], $frame)) $t[2]
+}
+# Logitech: battery feature, status byte, charging. 3 / 81: full.
+foreach ($t in @(@(0x1004, 0, $false), @(0x1004, 1, $true), @(0x1004, 2, $true), @(0x1004, 3, $false), @(0x1004, 4, $false), @(0x1000, 4, $true), @(0x1000, 3, $false),
+    @(0x1001, 0x00, $false), @(0x1001, 0x80, $true), @(0x1001, 0x81, $false), @(0x1001, 0x82, $false))) {
+    Check "Logitech $($t[0]) status $($t[1])" (Call LogitechCharging @($t[0], [byte[]](50, 0, $t[1]))) $t[2]
 }
 $request = Call Bytes @('00 20 01 :33 +', 33)
 Check 'checksum' $request[32] 0x21

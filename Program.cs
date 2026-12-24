@@ -33,7 +33,10 @@ static partial class App
     {
         public string Id, Name; public bool Bluetooth; public char Glyph; public int Raw; public DateTime At; // Raw < 0: connected, but Windows has no battery level
         public string Text; // for devices that only know a rough level
+        public bool Charging; // only when the device says so; full counts as not charging
         public string Level { get { return Raw < 0 ? "-" : Text ?? Raw + "%"; } }
+        // For a device that didn't answer: its last level still holds, but it may have left the charger.
+        public Reading Silent() { var r = (Reading)MemberwiseClone(); r.Charging = false; return r; }
     }
     class Item { public Reading R; public string Text; public uint Color; public int X0, X1; }
 
@@ -60,7 +63,7 @@ static partial class App
             if (GetFileType(GetStdHandle(-11)) == 0) AttachConsole(-1);
             direct = ReadDirect(direct);
             foreach (var r in Read())
-                Console.WriteLine("{0,-30} {1,4}  glyph U+{2:X4}  {3}", r.Name, r.Level, (int)r.Glyph, r.At == default(DateTime) ? "no report time" : r.At.ToString("'reported' HH:mm:ss"));
+                Console.WriteLine("{0,-30} {1,4}  glyph U+{2:X4}  {3}{4}", r.Name, r.Level, (int)r.Glyph, r.Charging ? "charging, " : "", r.At == default(DateTime) ? "no report time" : r.At.ToString("'reported' HH:mm:ss"));
             return;
         }
         if (SetupCommand(args)) return;
@@ -173,6 +176,7 @@ static partial class App
             {
                 // Windows' own level wins; ours only fills the gap, and only while the device is connected.
                 var known = result.Find(o => o.Id == d.Id);
+                if (known != null) known.Charging = d.Charging; // Windows doesn't keep this
                 if (known != null && known.Raw < 0) { known.Raw = d.Raw; known.At = d.At; if (d.Glyph != Generic) known.Glyph = d.Glyph; }
             }
             // An Xbox controller on Bluetooth is already listed by Windows.
@@ -252,6 +256,8 @@ static partial class App
             }
             catch (IOException) { } // unplugged meanwhile
             catch (UnauthorizedAccessException) { }
+        // On its cable a Logitech device answers there (#255) and its receiver no longer hears it: list it once.
+        result.RemoveAll(o => !o.Id.EndsWith("#255") && result.Exists(x => x.Id.EndsWith("#255") && x.Name == o.Name));
         ReadTable(previous, result);
         ReadXbox(result);
         return result;
@@ -295,6 +301,7 @@ static partial class App
                             if (r.Name == "") r.Name = "USB device";
                         }
                         else if ((r = previous.Find(x => x.Id == r.Id)) == null) continue;
+                        else r = r.Silent();
                         result.Add(r);
                         return;
                     }
@@ -390,7 +397,8 @@ static partial class App
         foreach (var d in devices)
         {
             if (result.Exists(o => o.Id == d.Key)) continue;
-            var r = Ask(d.Value) ?? previous.Find(o => o.Id == d.Key); // asleep: keep the last level
+            var r = Ask(d.Value);
+            if (r == null && (r = previous.Find(o => o.Id == d.Key)) != null) r = r.Silent(); // asleep: keep the last level
             if (r == null) continue;
             r.Id = d.Key;
             r.Bluetooth = Owner(d.Value[0].Path).Bluetooth;
@@ -410,7 +418,7 @@ static partial class App
                 if (level < 0) continue;
                 // Receivers often have no real name.
                 bool named = c.Name != "" && !Regex.IsMatch(c.Name, "2\\.4|receiver|dongle|^usb|^wireless|^gaming", RegexOptions.IgnoreCase);
-                return new Reading { Name = named ? c.Name : row[0], Raw = level, At = DateTime.Now,
+                return new Reading { Name = named ? c.Name : row[0], Raw = level & ~ChargingBit, Charging = (level & ChargingBit) != 0, At = DateTime.Now,
                     Glyph = row[1] == "m" ? Mouse : row[1] == "k" ? Keyboard : row[1] == "h" ? Headset : Controller };
             }
         return null;
@@ -438,7 +446,7 @@ static partial class App
             && (!m.Groups[3].Success || c.Interface < 0 || int.Parse(m.Groups[3].Value) == c.Interface);
     }
 
-    // Level 0-100, or -1 when the device doesn't answer.
+    // Level 0-100, plus ChargingBit, or -1 when the device doesn't answer.
     static int Run(string steps, Collection c)
     {
         int level = -1;
@@ -535,15 +543,22 @@ static partial class App
         return b;
     }
 
-    const int NoMatch = -2;
+    const int NoMatch = -2, ChargingBit = 0x100;
 
-    // Level 0-100; -1 when the reply fits a pattern without level; NoMatch when it is some other report.
+    // Level 0-100, plus ChargingBit when the reply says so; -1 when the reply fits a pattern without level; NoMatch when it is some other report.
     static int Match(string pattern, byte[] a)
     {
         int i = 0, level = -1;
+        bool charging = false;
         foreach (var t in pattern.Split(' '))
         {
             if (t[0] == '@') { i = int.Parse(t.Substring(1)); continue; }
+            if (t[0] == '=' || t[0] == '&')
+            {
+                int flag = Convert.ToInt32(t.Substring(1), 16), at = i++;
+                if (at < a.Length) charging |= t[0] == '=' ? a[at] == flag : (a[at] & flag) != 0; // a reply too short for it still has a level
+                continue;
+            }
             if (i >= a.Length) return NoMatch;
             int b = a[i++];
             if (t == "..") continue;
@@ -565,7 +580,7 @@ static partial class App
             // 0 nearly always means "asleep" or "unknown"; only coarse scales have a real 0.
             if (level < 0 || level > 100 || level == 0 && kind != "4" && kind != "8" && kind != "a") return NoMatch;
         }
-        return level;
+        return charging && level >= 0 && level < 100 ? level | ChargingBit : level; // at 100 many keep saying "charging" while on the cable
     }
 
     // Xbox-style controllers know only four steps.
@@ -592,8 +607,10 @@ static partial class App
                     var id = path + "#" + slot;
                     var old = previous.Find(o => o.Id == id);
                     // A sleeping device doesn't answer: keep its last level, the tooltip says how old it is.
-                    var r = hid.Read(slot) ?? old;
+                    var r = hid.Read(slot);
+                    if (r == null && old != null) r = old.Silent();
                     if (r == null) continue;
+                    if (r.Raw < 0 && r.Charging && old != null) r.Raw = old.Raw; // some give no level while charging
                     if (r.Name == null) { r.Name = old == null ? "Logitech device" : old.Name; if (old != null) r.Glyph = old.Glyph; }
                     r.Id = id;
                     result.Add(r);
@@ -632,6 +649,14 @@ static partial class App
         return 100;
     }
 
+    // The status bytes of the three HID++ battery features. "Full" and errors are not charging.
+    static bool LogitechCharging(int feature, byte[] a)
+    {
+        if (feature == 0x1004) return a[2] == 1 || a[2] == 2;
+        if (feature == 0x1000) return a[2] == 1 || a[2] == 2 || a[2] == 4;
+        return (a[2] & 0x87) == 0x80; // 0x1001: on external power, and neither full nor refusing to charge
+    }
+
     class Hidpp : IDisposable
     {
         const byte SoftwareId = 0xB; // tags our queries, so replies to G HUB aren't mistaken for ours
@@ -643,14 +668,14 @@ static partial class App
 
         public Reading Read(byte slot)
         {
-            int f, raw = -1;
+            int f, raw = -1, id = 0x1004;
             byte[] a = null;
-            if ((f = Feature(slot, 0x1004)) > 0) { if ((a = Ask(slot, f, 1)) != null) raw = a[0]; }
+            if ((f = Feature(slot, id)) > 0) { if ((a = Ask(slot, f, 1)) != null) raw = a[0]; }
             else if (f < 0) return null; // nobody there: don't wait for the other questions
-            else if ((f = Feature(slot, 0x1000)) > 0) { if ((a = Ask(slot, f, 0)) != null) raw = a[0]; }
-            else if ((f = Feature(slot, 0x1001)) > 0) { if ((a = Ask(slot, f, 0)) != null) raw = FromVoltage(a[0] << 8 | a[1]); }
+            else if ((f = Feature(slot, id = 0x1000)) > 0) { if ((a = Ask(slot, f, 0)) != null) raw = a[0]; }
+            else if ((f = Feature(slot, id = 0x1001)) > 0) { if ((a = Ask(slot, f, 0)) != null) raw = FromVoltage(a[0] << 8 | a[1]); }
             if (a == null) return null;
-            var r = new Reading { Glyph = Generic, Raw = raw == 0 || raw > 100 ? -1 : raw, At = DateTime.Now }; // 0: unknown
+            var r = new Reading { Glyph = Generic, Raw = raw == 0 || raw > 100 ? -1 : raw, Charging = raw < 100 && LogitechCharging(id, a), At = DateTime.Now }; // 0: unknown
             int n = Feature(slot, 0x0005);
             if (n <= 0) return r;
             var type = Ask(slot, n, 2);
@@ -705,7 +730,7 @@ static partial class App
     static string Fingerprint(List<Reading> readings)
     {
         var s = new StringBuilder();
-        foreach (var r in readings) s.Append(r.Id).Append('|').Append(r.Name).Append('|').Append(r.Glyph).Append(r.Raw).Append('|').Append(r.At.Ticks).Append('\n');
+        foreach (var r in readings) s.Append(r.Id).Append('|').Append(r.Name).Append('|').Append(r.Glyph).Append(r.Raw).Append(r.Charging).Append('|').Append(r.At.Ticks).Append('\n');
         return s.ToString();
     }
 
@@ -717,16 +742,18 @@ static partial class App
         drawnReadings = Fingerprint(readings);
         if (expired) readings.Clear();
         readings.Sort((a, b) => a.Raw < 0 != b.Raw < 0 ? (a.Raw < 0 ? 1 : -1) : a.Glyph.CompareTo(b.Glyph)); // no level: last
-        var fg = LightTaskbar() ? 0x000000u : 0xFFFFFFu;
+        bool light = LightTaskbar();
+        uint fg = light ? 0x000000u : 0xFFFFFFu, green = light ? 0x0E7A0Du : 0x6CCB5Fu;
         var text = new StringBuilder();
         items = new List<Item>();
         foreach (var r in readings)
         {
             if (text.Length > 0) text.Append("\r\n");
             text.AppendFormat("{0}: {1}", r.Name, r.Level);
+            if (r.Charging) text.Append(", charging");
             if (r.Raw < 0) continue; // tooltip only
-            bool low = r.Raw <= LowPercent;
-            items.Add(new Item { R = r, Text = r.Level + (low ? "!" : ""), Color = low ? 0xFF4500u : fg });
+            bool low = r.Raw <= LowPercent && !r.Charging;
+            items.Add(new Item { R = r, Text = r.Level + (low ? "!" : ""), Color = low ? 0xFF4500u : r.Charging ? green : fg });
             if (low) text.Append(", LOW");
             if (r.At != default(DateTime)) text.AppendFormat(", reported {0:HH:mm}", r.At);
         }
@@ -867,6 +894,7 @@ static partial class App
             var it = items[i];
             SelectObject(dc, iconFont);
             TextOutW(dc, it.X0 + margin, (bigH - sizes[2 * i].cy) / 2, it.R.Glyph.ToString(), 1);
+            if (it.R.Charging) DrawBolt(dc, it.X0 + margin + sizes[2 * i].cx, bigH / 2, big);
             SelectObject(dc, textFont);
             var t = it.Text;
             TextOutW(dc, it.X0 + margin + sizes[2 * i].cx + gap, (bigH - sizes[2 * i + 1].cy) / 2, t, t.Length);
@@ -906,6 +934,24 @@ static partial class App
         DeleteObject(textFont);
         DeleteDC(dc);
         ReleaseDC(IntPtr.Zero, screen);
+    }
+
+    // A bolt on the lower right corner of the icon, with a gap cut out around it. The fonts' own bolts are too thin at this size.
+    static void DrawBolt(IntPtr dc, int right, int middle, int dpi)
+    {
+        var shape = new[] { 42, 0, 0, 58, 30, 58, 23, 100, 68, 40, 38, 40, 53, 0 }; // x, y in % of the height
+        var p = new POINT[shape.Length / 2];
+        for (int i = 0; i < p.Length; i++)
+            p[i] = new POINT { X = right + (shape[2 * i] - 55) * dpi / 960, Y = middle + (shape[2 * i + 1] - 5) * dpi / 960 }; // 10 px high
+        var gap = CreatePen(0, 7 * dpi / 192, 0); // black: nothing drawn
+        var oldBrush = SelectObject(dc, GetStockObject(0)); // WHITE_BRUSH
+        var oldPen = SelectObject(dc, gap);
+        Polygon(dc, p, p.Length);
+        SelectObject(dc, GetStockObject(6)); // WHITE_PEN
+        Polygon(dc, p, p.Length);
+        SelectObject(dc, oldPen);
+        SelectObject(dc, oldBrush);
+        DeleteObject(gap);
     }
 
     static IntPtr Font(IntPtr dc, int px, string face, string fallback)
@@ -1298,6 +1344,9 @@ static partial class App
     [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
     [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int i);
+    [DllImport("gdi32.dll")] static extern IntPtr CreatePen(int style, int width, uint color);
+    [DllImport("gdi32.dll")] static extern bool Polygon(IntPtr dc, POINT[] points, int count);
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFontW(int h, int w, int esc, int orient, int weight, uint italic, uint underline, uint strike, uint charset, uint outPrec, uint clipPrec, uint quality, uint pitch, string face);
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern int GetTextFaceW(IntPtr dc, int n, StringBuilder face);
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern bool GetTextExtentPoint32W(IntPtr dc, string s, int n, out SIZE size);

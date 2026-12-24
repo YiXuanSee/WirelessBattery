@@ -6,7 +6,7 @@ Last updated: 24 December 2026
 
 Wireless Battery does not collect, store or share any personal data.
 
-- It reads the names, types, connection state and battery levels of your wireless devices from Windows or from
+- It reads the names, types, connection state, battery levels and charging state of your wireless devices from Windows or from
   the devices themselves, only to show them on your screen. This information is kept in memory while the app runs and is never saved or sent anywhere.
 - A device name can contain a person's name if someone named the device that way. It is treated the same: shown, not saved.
 - The only things it saves on your PC are whether it starts with Windows; in the Microsoft Store version, that the welcome
