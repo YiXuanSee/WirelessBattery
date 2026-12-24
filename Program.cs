@@ -43,7 +43,7 @@ static partial class App
     static IntPtr hwnd, tip, tray, notify, fgHook, moveHook;
     static List<Item> items = new List<Item>();
     static int drawnH = -1, drawnDpi, width;
-    static bool shown;
+    static bool shown, menuOpen;
     static int settle; // checks left after a window switch
     static string drawnReadings;
     static uint taskbarCreated, aboutMessage;
@@ -850,7 +850,8 @@ static partial class App
         int dpi = (int)GetDpiForWindow(tray), h = tb.Bottom - tb.Top;
         if (h != drawnH || dpi != drawnDpi) Draw(h, dpi);
         int right = notify != IntPtr.Zero && GetWindowRect(notify, out n) && n.Right > n.Left ? n.Left - (placedWidgets = widgets) : tb.Right - 300 * dpi / 96;
-        SetWindowPos(hwnd, HWND_TOPMOST, right - width - 4 * dpi / 96, tb.Top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_TOPMOST, right - width - 4 * dpi / 96, tb.Top, 0, 0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | (menuOpen ? SWP_NOZORDER : 0)); // raised, we would cover our own menu
         shown = true;
     }
 
@@ -1027,9 +1028,12 @@ static partial class App
         AppendMenuW(m, 0, (IntPtr)3, "Exit");
         POINT pt;
         GetCursorPos(out pt);
+        menuOpen = true;
         SetForegroundWindow(hwnd);
         int cmd = TrackPopupMenu(m, 0x100 | 0x2, pt.X, pt.Y, 0, hwnd, IntPtr.Zero); // TPM_RETURNCMD | TPM_RIGHTBUTTON
         DestroyMenu(m);
+        menuOpen = false;
+        Reposition();
         if (cmd == 1) { directWake.Set(); Refresh(); }
         if (cmd == 2 && packaged) { OpenUri(StartupPage); return; }
         if (cmd == 4) { OpenStorePage(); return; }
@@ -1226,7 +1230,7 @@ static partial class App
         WM_RBUTTONUP = 0x205, WM_DEVICECHANGE = 0x219, WM_DPICHANGED = 0x2E0;
     const uint TTM_SETMAXTIPWIDTH = 0x418, TTM_ADDTOOLW = 0x432, TTM_UPDATETIPTEXTW = 0x439;
     const uint EVENT_SYSTEM_FOREGROUND = 0x3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
-    const uint SWP_NOSIZE = 0x1, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+    const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
     static readonly IntPtr HWND_TOPMOST = (IntPtr)(-1);
 
     [ComImport, Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
