@@ -2,13 +2,14 @@
 
 Wireless Battery is the Microsoft Store name of BtBattery, published by Coffeemou.
 
-Last updated: 24 December 2026
+Last updated: 28 December 2026
 
 Wireless Battery does not collect, store or share any personal data.
 
 - It reads the names, types, connection state, battery levels and charging state of your wireless devices from Windows or from
   the devices themselves, only to show them on your screen. This information is kept in memory while the app runs and is never saved or sent anywhere.
 - A device name can contain a person's name if someone named the device that way. It is treated the same: shown, not saved.
+- It reads where the buttons on the taskbar are, so it doesn't cover them. It doesn't read which apps they belong to.
 - The only things it saves on your PC are whether it starts with Windows; in the Microsoft Store version, that the welcome
   message was shown; and in the installed version from GitHub, its entry in the list of installed apps, its shortcuts and
   the day it last looked for an update.

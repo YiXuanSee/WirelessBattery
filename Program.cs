@@ -42,7 +42,8 @@ static partial class App
 
     static IntPtr hwnd, tip, tray, notify, fgHook, moveHook;
     static List<Item> items = new List<Item>();
-    static int drawnH = -1, drawnDpi, width;
+    static int drawnH = -1, drawnDpi, width, fullWidth;
+    static bool small; // drawn as bars and small numbers, because the full version would cover app icons
     static bool shown, menuOpen;
     static int settle; // checks left after a window switch
     static string drawnReadings;
@@ -790,33 +791,49 @@ static partial class App
     }
 
     static volatile int widgets; // from the left edge of the Widgets (weather) button to the tray; 0: not between us and the tray
-    static int placedWidgets;
+    static volatile int apps = int.MaxValue; // right edge of the last app icon left of us, in screen pixels; 0: unknown; at start no room until we know
+    static int placedWidgets, placedApps;
 
     // Windows 11 puts that button next to the tray when the taskbar is left-aligned. It has no window of its own, only UI
-    // Automation knows where it is. Own thread: this asks Explorer, which may be slow to answer.
+    // Automation knows where it is. The same goes for the app icons, which we must not cover. Own thread: this asks Explorer, which may be slow to answer.
     static void WatchWidgets()
     {
+        IUIAutomation automation = null;
         IUIAutomationElement button = null;
+        object isButton = null;
         while (true)
         {
-            int found = 0;
+            int found = 0, last = 0;
             try
             {
                 RECT tb, n;
-                if (button == null && IsWindow(tray))
+                if (automation == null)
                 {
-                    var automation = (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
-                    button = automation.ElementFromHandle(tray).FindFirst(4, automation.CreatePropertyCondition(30011, "WidgetsButton")); // descendants, AutomationId
+                    automation = (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
+                    isButton = automation.CreatePropertyCondition(30003, 50000); // ControlType, Button
                 }
-                if (button != null && GetWindowRect(tray, out tb) && GetWindowRect(notify, out n))
+                if (GetWindowRect(tray, out tb) && GetWindowRect(notify, out n))
                 {
-                    var r = (double[])button.GetCurrentPropertyValue(30001); // BoundingRectangle: left, top, width, height
-                    if (r[2] > 0 && r[0] > (tb.Left + tb.Right) / 2 && r[0] < n.Left) found = n.Left - (int)r[0];
+                    var bar = automation.ElementFromHandle(tray);
+                    if (button == null) button = bar.FindFirst(4, automation.CreatePropertyCondition(30011, "WidgetsButton")); // descendants, AutomationId
+                    if (button != null)
+                    {
+                        var r = (double[])button.GetCurrentPropertyValue(30001); // BoundingRectangle: left, top, width, height
+                        if (r[2] > 0 && r[0] > (tb.Left + tb.Right) / 2 && r[0] < n.Left) found = n.Left - (int)r[0];
+                    }
+                    // Every button counts, also Start, Search and the "..." of a full taskbar.
+                    var all = bar.FindAll(4, isButton);
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        var r = (double[])all.GetElement(i).GetCurrentPropertyValue(30001);
+                        if (r[2] > 0 && r[0] < n.Left - found) last = Math.Max(last, (int)(r[0] + r[2]));
+                    }
                 }
             }
             catch (Exception) { button = null; } // widgets turned off, Explorer restarted or busy; only the position depends on this
             widgets = found; // the 1 s timer moves the window
-            Thread.Sleep(button == null ? 5000 : 2000);
+            apps = last;
+            Thread.Sleep(2000);
         }
     }
 
@@ -848,14 +865,23 @@ static partial class App
             return;
         }
         int dpi = (int)GetDpiForWindow(tray), h = tb.Bottom - tb.Top;
-        if (h != drawnH || dpi != drawnDpi) Draw(h, dpi);
         int right = notify != IntPtr.Zero && GetWindowRect(notify, out n) && n.Right > n.Left ? n.Left - (placedWidgets = widgets) : tb.Right - 300 * dpi / 96;
-        SetWindowPos(hwnd, HWND_TOPMOST, right - width - 4 * dpi / 96, tb.Top, 0, 0,
+        right -= 4 * dpi / 96;
+        placedApps = apps;
+        int room = placedApps == 0 ? int.MaxValue : right - placedApps;
+        if (h != drawnH || dpi != drawnDpi || fullWidth > room != small) Draw(h, dpi, room);
+        if (width > room)
+        {
+            if (shown) ShowWindow(hwnd, 0);
+            shown = false; // so the 1 s timer keeps trying
+            return;
+        }
+        SetWindowPos(hwnd, HWND_TOPMOST, right - width, tb.Top, 0, 0,
             SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | (menuOpen ? SWP_NOZORDER : 0)); // raised, we would cover our own menu
         shown = true;
     }
 
-    static unsafe void Draw(int h, int dpi)
+    static unsafe void Draw(int h, int dpi, int room)
     {
         drawnH = h;
         drawnDpi = dpi;
@@ -880,7 +906,25 @@ static partial class App
             x += margin + sizes[2 * i].cx + gap + sizes[2 * i + 1].cx + margin;
             items[i].X1 = x;
         }
-        width = (x + pad + Smooth - 1) / Smooth;
+        width = fullWidth = (x + pad + Smooth - 1) / Smooth;
+        small = fullWidth > room;
+        int unit = Math.Min(big, bigH * 96 / 40); // the small version is 40 px high; a lower taskbar shrinks it
+        int cell = 21 * unit / 96;
+        if (small)
+        {
+            SelectObject(dc, oldFont);
+            DeleteObject(iconFont);
+            DeleteObject(textFont);
+            iconFont = Font(dc, 16 * unit / 96, "Segoe Fluent Icons", "Segoe MDL2 Assets");
+            textFont = Font(dc, 11 * unit / 96, "Segoe UI Variable Text Semibold", "Segoe UI Semibold");
+            pad = 5 * unit / 96;
+            for (int i = 0; i < items.Count; i++)
+            {
+                items[i].X0 = pad + i * cell;
+                items[i].X1 = items[i].X0 + cell;
+            }
+            width = (2 * pad + items.Count * cell + Smooth - 1) / Smooth;
+        }
         int bigW = width * Smooth;
 
         // White text on black; its brightness then becomes per-pixel alpha, so it blends over any taskbar.
@@ -894,6 +938,21 @@ static partial class App
         {
             var it = items[i];
             SelectObject(dc, iconFont);
+            if (small)
+            {
+                var icon = it.R.Glyph.ToString();
+                SIZE s;
+                GetTextExtentPoint32W(dc, icon, 1, out s);
+                int left = it.X0 + (cell - s.cx) / 2, middle = bigH / 2 - (it.Text == "" ? 0 : 8 * unit / 96);
+                TextOutW(dc, left, middle - s.cy / 2, icon, 1);
+                if (it.R.Charging) DrawBolt(dc, left + s.cx, middle, unit);
+                if (it.Text == "" || it.R.Text != null) continue; // a rough level: only the bar, a number would look exact
+                SelectObject(dc, textFont);
+                var number = it.R.Raw.ToString();
+                GetTextExtentPoint32W(dc, number, number.Length, out s);
+                TextOutW(dc, it.X0 + (cell - s.cx) / 2, bigH / 2 + 4 * unit / 96, number, number.Length);
+                continue;
+            }
             TextOutW(dc, it.X0 + margin, (bigH - sizes[2 * i].cy) / 2, it.R.Glyph.ToString(), 1);
             if (it.R.Charging) DrawBolt(dc, it.X0 + margin + sizes[2 * i].cx, bigH / 2, big);
             SelectObject(dc, textFont);
@@ -901,10 +960,18 @@ static partial class App
             TextOutW(dc, it.X0 + margin + sizes[2 * i].cx + gap, (bigH - sizes[2 * i + 1].cy) / 2, t, t.Length);
         }
         GdiFlush();
-        // A see-through capsule behind the text keeps it readable when a tool makes the taskbar transparent, whatever the wallpaper.
-        double radius = Math.Min(h, 28 * dpi / 96) / 2.0, line = dpi / 96.0;
-        double back = LightTaskbar() ? 255 : 0;
         var p = (uint*)bits;
+        if (small)
+            foreach (var it in items)
+            {
+                if (it.Text == "") continue;
+                int left = it.X0 + (cell - 16 * unit / 96) / 2, length = 16 * unit / 96, top = bigH / 2 + 2 * unit / 96;
+                for (int yy = top; yy < top + 3 * unit / 96; yy++)
+                    for (int xx = 0; xx < length; xx++) p[yy * bigW + left + xx] = xx * 100 < it.R.Raw * length ? 0xFFFFFFu : 0x606060u; // grey: the empty part
+            }
+        // A see-through capsule behind the text keeps it readable when a tool makes the taskbar transparent, whatever the wallpaper.
+        double tall = Math.Min(h, (small ? 40 : 28) * dpi / 96) / 2.0, radius = Math.Min(tall, 14 * dpi / 96), line = dpi / 96.0;
+        double back = LightTaskbar() ? 255 : 0;
         // The result goes into the top left corner of the same bitmap: each pixel lands where the large picture was already read.
         for (int yy = 0; yy < h; yy++)
             for (int xx = 0, i = 0; xx < width; xx++)
@@ -914,7 +981,7 @@ static partial class App
                 for (int sy = 0; sy < Smooth; sy++)
                     for (int sx = 0; sx < Smooth; sx++) sum += p[(yy * Smooth + sy) * bigW + xx * Smooth + sx] & 0xFF; // grey: any channel will do
                 double text = sum / (255.0 * Smooth * Smooth);
-                double dx = Math.Max(0, Math.Abs(xx + 0.5 - width / 2.0) - width / 2.0 + radius), dy = yy + 0.5 - h / 2.0;
+                double dx = Math.Max(0, Math.Abs(xx + 0.5 - width / 2.0) - width / 2.0 + radius), dy = Math.Max(0, Math.Abs(yy + 0.5 - h / 2.0) - tall + radius);
                 double depth = radius - Math.Sqrt(dx * dx + dy * dy) + 0.5; // how far inside the capsule's edge
                 double inside = Math.Max(0, Math.Min(1, depth)), border = 0.18 * (inside - Math.Max(0, Math.Min(1, depth - line)));
                 double pill = PillAlpha / 255.0 * inside * (1 - border);
@@ -976,7 +1043,7 @@ static partial class App
                 {
                     // Apps can go fullscreen without any event we hook. Act only on a change: re-raising every second would cover menus.
                     RECT tb;
-                    if (ShouldShow(out tb) != shown || shown && widgets != placedWidgets) Reposition();
+                    if (ShouldShow(out tb) != shown || shown && (widgets != placedWidgets || apps != placedApps)) Reposition();
                     if (licence != drawnLicence) Refresh();
                     // Only while visible: never over a fullscreen game or presentation.
                     if (licence.State != Entitlement.Expired) trialEndTold = false;
@@ -1151,7 +1218,7 @@ static partial class App
         if (licence.State == Entitlement.Expired) { TrialEnded(); return; }
         aboutOpen = true;
         var text = Vertical() ? AppName + " needs the taskbar at the bottom of the screen. Move it there to see the battery levels."
-            : AppName + " shows battery levels on the taskbar of your main display, left of the tray.\r\n\r\nHover over them for details. Right-click for the menu.";
+            : AppName + " shows battery levels on the taskbar of your main display, left of the tray.\r\n\r\nHover over them for details. Right-click for the menu. If app icons fill the taskbar, the levels hide until there is room.";
         const uint Info = 0x40, YesNo = 0x4, DefaultNo = 0x100, Foreground = 0x10000, TopMost = 0x40000;
         if (offerStartup)
         {
@@ -1251,8 +1318,15 @@ static partial class App
     {
         void _1(); void _2();
         IUIAutomationElement FindFirst(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
-        void _4(); void _5(); void _6(); void _7();
+        IUIAutomationElementArray FindAll(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
+        void _5(); void _6(); void _7();
         object GetCurrentPropertyValue(int property);
+    }
+    [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IUIAutomationElementArray
+    {
+        int Length { get; }
+        IUIAutomationElement GetElement(int index);
     }
 
     delegate IntPtr WndProcFn(IntPtr h, uint msg, IntPtr w, IntPtr l);
