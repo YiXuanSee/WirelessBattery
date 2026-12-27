@@ -69,7 +69,7 @@ read-only display.
 
 - Only a taskbar at the bottom of the primary monitor. Sits left of the weather widget when that is next to the tray.
 - When app icons leave too little room, each device shrinks to an icon with a small bar and number. If even that doesn't fit,
-  the levels hide until there is room, low battery warnings included.
+  only the lowest ones show; hover to see the rest. Without room for one, they hide until there is.
 - Shows exactly what the device last reported, within about 5 seconds. How often a device reports is up to the device;
   hover to see when it last did.
 - Devices on a USB receiver are asked once a minute. A sleeping one keeps its last level; if it was already asleep when

@@ -42,7 +42,7 @@ static partial class App
 
     static IntPtr hwnd, tip, tray, notify, fgHook, moveHook;
     static List<Item> items = new List<Item>();
-    static int drawnH = -1, drawnDpi, width, fullWidth;
+    static int drawnH = -1, drawnDpi, drawnRoom, width, fullWidth;
     static bool small; // drawn as bars and small numbers, because the full version would cover app icons
     static bool shown, menuOpen;
     static int settle; // checks left after a window switch
@@ -869,7 +869,7 @@ static partial class App
         right -= 4 * dpi / 96;
         placedApps = apps;
         int room = placedApps == 0 ? int.MaxValue : right - placedApps;
-        if (h != drawnH || dpi != drawnDpi || fullWidth > room != small) Draw(h, dpi, room);
+        if (h != drawnH || dpi != drawnDpi || fullWidth > room != small || small && room != drawnRoom) Draw(h, dpi, room);
         if (width > room)
         {
             if (shown) ShowWindow(hwnd, 0);
@@ -885,6 +885,7 @@ static partial class App
     {
         drawnH = h;
         drawnDpi = dpi;
+        drawnRoom = room;
         var screen = GetDC(IntPtr.Zero);
         var dc = CreateCompatibleDC(screen);
         // GDI snaps letters to whole pixels, which looks jagged. So draw everything Smooth times larger and scale it down below.
@@ -910,6 +911,7 @@ static partial class App
         small = fullWidth > room;
         int unit = Math.Min(big, bigH * 96 / 40); // the small version is 40 px high; a lower taskbar shrinks it
         int cell = 21 * unit / 96;
+        var show = items;
         if (small)
         {
             SelectObject(dc, oldFont);
@@ -918,12 +920,20 @@ static partial class App
             iconFont = Font(dc, 16 * unit / 96, "Segoe Fluent Icons", "Segoe MDL2 Assets");
             textFont = Font(dc, 11 * unit / 96, "Segoe UI Variable Text Semibold", "Segoe UI Semibold");
             pad = 5 * unit / 96;
-            for (int i = 0; i < items.Count; i++)
+            // Not even room for all of these: the lowest ones that fit, the rest is in the tooltip.
+            show = new List<Item>(items);
+            while (show.Count > 1 && (2 * pad + show.Count * cell + Smooth - 1) / Smooth > room)
             {
-                items[i].X0 = pad + i * cell;
-                items[i].X1 = items[i].X0 + cell;
+                int high = 0;
+                for (int i = 1; i < show.Count; i++) if (show[i].R.Raw >= show[high].R.Raw) high = i;
+                show.RemoveAt(high);
             }
-            width = (2 * pad + items.Count * cell + Smooth - 1) / Smooth;
+            for (int i = 0; i < show.Count; i++)
+            {
+                show[i].X0 = pad + i * cell;
+                show[i].X1 = show[i].X0 + cell;
+            }
+            width = (2 * pad + show.Count * cell + Smooth - 1) / Smooth;
         }
         int bigW = width * Smooth;
 
@@ -934,9 +944,9 @@ static partial class App
         var oldBmp = SelectObject(dc, bmp);
         SetBkMode(dc, 1);
         SetTextColor(dc, 0xFFFFFF);
-        for (int i = 0; i < items.Count; i++)
+        for (int i = 0; i < show.Count; i++)
         {
-            var it = items[i];
+            var it = show[i];
             SelectObject(dc, iconFont);
             if (small)
             {
@@ -962,7 +972,7 @@ static partial class App
         GdiFlush();
         var p = (uint*)bits;
         if (small)
-            foreach (var it in items)
+            foreach (var it in show)
             {
                 if (it.Text == "") continue;
                 int left = it.X0 + (cell - 16 * unit / 96) / 2, length = 16 * unit / 96, top = bigH / 2 + 2 * unit / 96;
@@ -976,8 +986,8 @@ static partial class App
         for (int yy = 0; yy < h; yy++)
             for (int xx = 0, i = 0; xx < width; xx++)
             {
-                if (xx * Smooth >= items[i].X1 && i < items.Count - 1) i++;
-                uint sum = 0, color = items[i].Color;
+                if (xx * Smooth >= show[i].X1 && i < show.Count - 1) i++;
+                uint sum = 0, color = show[i].Color;
                 for (int sy = 0; sy < Smooth; sy++)
                     for (int sx = 0; sx < Smooth; sx++) sum += p[(yy * Smooth + sy) * bigW + xx * Smooth + sx] & 0xFF; // grey: any channel will do
                 double text = sum / (255.0 * Smooth * Smooth);
