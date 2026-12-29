@@ -25,7 +25,7 @@ static partial class App
     // Tune to your devices: many die well before their reported 0%, so warn early.
     const int LowPercent = 25;
     const int PillAlpha = 204; // 0-255, how solid the background behind the levels is
-    const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000, SettleMs = 25, SettleChecks = 20;
+    const int PollMs = 30000, DirectMs = 60000, ChangeMs = 5000, VisibilityMs = 1000;
     const int StackBytes = 256 * 1024; // .NET takes the whole stack of a thread at once, 1 MB by default
     const char Mouse = '\uE962', Keyboard = '\uE765', Headset = '\uE7F6', Controller = '\uE7FC', Generic = '\uE702';
 
@@ -40,12 +40,11 @@ static partial class App
     }
     class Item { public Reading R; public string Text; public uint Color; public int X0, X1; }
 
-    static IntPtr hwnd, tip, tray, notify, fgHook, moveHook;
+    static IntPtr hwnd, bar, tip, tray, notify, moveHook; // hwnd: hidden, gets the messages; bar: the levels, inside the taskbar
     static List<Item> items = new List<Item>();
     static int drawnH = -1, drawnDpi, drawnRoom, width, fullWidth;
     static bool small; // drawn as bars and small numbers, because the full version would cover app icons
-    static bool shown, menuOpen;
-    static int settle; // checks left after a window switch
+    static bool shown;
     static string drawnReadings;
     static uint taskbarCreated, aboutMessage;
     static string status = ""; // the tooltip text
@@ -91,10 +90,8 @@ static partial class App
         var wc = new WNDCLASSEX { lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc), hInstance = inst, lpszClassName = "BtBattery", hCursor = LoadCursorW(IntPtr.Zero, (IntPtr)32512) };
         wc.cbSize = (uint)Marshal.SizeOf(wc);
         RegisterClassExW(ref wc);
-        hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, "BtBattery", "BtBattery", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, "BtBattery", "BtBattery", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
         tip = CreateWindowExW(WS_EX_TOPMOST, "tooltips_class32", null, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, hwnd, IntPtr.Zero, inst, IntPtr.Zero);
-        var ti = Tool(" ");
-        SendMessageW(tip, TTM_ADDTOOLW, IntPtr.Zero, ref ti);
         SendMessageW(tip, TTM_SETMAXTIPWIDTH, IntPtr.Zero, (IntPtr)800);
 
         // Own thread: a sleeping device never answers, and waiting for it would freeze the UI. The ChangeMs timer picks up the result.
@@ -120,7 +117,6 @@ static partial class App
         MSG m;
         while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessageW(ref m); }
         // .NET still pumps messages while it shuts down: a hook event arriving then would call managed code and crash.
-        UnhookWinEvent(fgHook);
         UnhookWinEvent(moveHook);
     }
 
@@ -771,23 +767,25 @@ static partial class App
 
     static void Hook()
     {
-        if (fgHook != IntPtr.Zero) UnhookWinEvent(fgHook);
         if (moveHook != IntPtr.Zero) UnhookWinEvent(moveHook);
         tray = FindWindowW("Shell_TrayWnd", null);
         notify = FindWindowExW(tray, IntPtr.Zero, "TrayNotifyWnd", null);
         uint pid;
         GetWindowThreadProcessId(tray, out pid);
-        // Event-driven instead of polling: re-raise when the taskbar takes focus, follow the tray when it resizes.
-        fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, winEvent, 0, 0, 0);
+        // Event-driven instead of polling: follow the tray when it resizes.
         moveHook = tray == IntPtr.Zero ? IntPtr.Zero : SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, winEvent, pid, 0, 0);
+        // A child of the taskbar, so Windows shows, hides and stacks the two together, also over a fullscreen game.
+        // Windows destroys it when Explorer ends; hwnd survives that and hears of the new taskbar.
+        if (IsWindow(bar)) DestroyWindow(bar);
+        shown = false;
+        bar = tray == IntPtr.Zero ? IntPtr.Zero : CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE, "BtBattery", null, WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0, tray, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
+        var ti = Tool(" ");
+        if (bar != IntPtr.Zero) SendMessageW(tip, TTM_ADDTOOLW, IntPtr.Zero, ref ti);
     }
 
     static void OnWinEvent(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time)
     {
-        if (ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != 0 || (w != tray && w != notify))) return;
-        Reposition();
-        // Start over a fullscreen game: Windows brings the taskbar back 50-100 ms after this event and sends no other one.
-        if (ev == EVENT_SYSTEM_FOREGROUND) { settle = SettleChecks; SetTimer(hwnd, (IntPtr)6, SettleMs, IntPtr.Zero); }
+        if (obj == 0 && (w == tray || w == notify)) Reposition();
     }
 
     static volatile int widgets; // from the left edge of the Widgets (weather) button to the tray; 0: not between us and the tray
@@ -847,11 +845,14 @@ static partial class App
     static bool ShouldShow(out RECT tb)
     {
         tb = new RECT();
+        return items.Count > 0 && IsWindow(bar) && !Vertical() && GetWindowRect(tray, out tb);
+    }
+
+    static bool Fullscreen()
+    {
         int state;
-        return items.Count > 0 && IsWindow(tray) && !Vertical() && GetWindowRect(tray, out tb)
-            && tb.Top < GetSystemMetrics(1) - 2 // SM_CYSCREEN; an auto-hidden taskbar slides off-screen
-            && (GetWindowLongW(tray, -20) & WS_EX_TOPMOST) != 0 // GWL_EXSTYLE; behind a fullscreen app it is not topmost, and raised after us it would cover us
-            && (SHQueryUserNotificationState(out state) != 0 || state < 2 || state > 4); // 2-4: fullscreen/presentation
+        return (GetWindowLongW(tray, -20) & WS_EX_TOPMOST) == 0 // GWL_EXSTYLE; the taskbar is not topmost behind a fullscreen app
+            || SHQueryUserNotificationState(out state) == 0 && state >= 2 && state <= 4; // fullscreen/presentation
     }
 
     // ponytail: assumes a bottom taskbar on the primary monitor; other edges/monitors need their own placement.
@@ -860,7 +861,7 @@ static partial class App
         RECT tb, n;
         if (!ShouldShow(out tb))
         {
-            if (shown) ShowWindow(hwnd, 0);
+            if (shown) ShowWindow(bar, 0);
             shown = false;
             return;
         }
@@ -872,12 +873,11 @@ static partial class App
         if (h != drawnH || dpi != drawnDpi || fullWidth > room != small || small && room != drawnRoom) Draw(h, dpi, room);
         if (width > room)
         {
-            if (shown) ShowWindow(hwnd, 0);
+            if (shown) ShowWindow(bar, 0);
             shown = false; // so the 1 s timer keeps trying
             return;
         }
-        SetWindowPos(hwnd, HWND_TOPMOST, right - width, tb.Top, 0, 0,
-            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | (menuOpen ? SWP_NOZORDER : 0)); // raised, we would cover our own menu
+        SetWindowPos(bar, IntPtr.Zero, right - width - tb.Left, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); // on top of the taskbar's other children
         shown = true;
     }
 
@@ -1003,7 +1003,7 @@ static partial class App
         var size = new SIZE { cx = width, cy = h };
         var src = new POINT();
         var blend = new BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = 1 };
-        UpdateLayeredWindow(hwnd, screen, IntPtr.Zero, ref size, dc, ref src, 0, ref blend, 2);
+        UpdateLayeredWindow(bar, screen, IntPtr.Zero, ref size, dc, ref src, 0, ref blend, 2);
 
         SelectObject(dc, oldBmp);
         SelectObject(dc, oldFont);
@@ -1051,27 +1051,20 @@ static partial class App
             case WM_TIMER:
                 if (w == (IntPtr)3)
                 {
-                    // Apps can go fullscreen without any event we hook. Act only on a change: re-raising every second would cover menus.
+                    // The Widgets button and the app icons move without any event we hook.
                     RECT tb;
                     if (ShouldShow(out tb) != shown || shown && (widgets != placedWidgets || apps != placedApps)) Reposition();
                     if (licence != drawnLicence) Refresh();
-                    // Only while visible: never over a fullscreen game or presentation.
+                    // Never over a fullscreen game or presentation.
                     if (licence.State != Entitlement.Expired) trialEndTold = false;
-                    else if (shown && !trialEndTold && !aboutOpen) TrialEnded();
-                    return IntPtr.Zero;
-                }
-                if (w == (IntPtr)6)
-                {
-                    RECT tb;
-                    if (--settle <= 0) KillTimer(h, w);
-                    if (ShouldShow(out tb) != shown) Reposition();
+                    else if (shown && !trialEndTold && !aboutOpen && !Fullscreen()) TrialEnded();
                     return IntPtr.Zero;
                 }
                 if (w == (IntPtr)5) { StartUpdate(); return IntPtr.Zero; }
                 // Same reason: between full refreshes, redraw only when a reading changed.
                 if (w == (IntPtr)4 && Fingerprint(Read()) == drawnReadings) return IntPtr.Zero;
                 if (w == (IntPtr)2) { KillTimer(h, w); directWake.Set(); }
-                if (!IsWindow(tray)) Hook();
+                if (!IsWindow(bar)) Hook();
                 Refresh();
                 return IntPtr.Zero;
             case WM_DEVICECHANGE:
@@ -1088,7 +1081,7 @@ static partial class App
                 Refresh();
                 return IntPtr.Zero;
             case WM_DESTROY:
-                PostQuitMessage(0);
+                if (h == hwnd) PostQuitMessage(0); // not when Explorer takes the bar down
                 return IntPtr.Zero;
         }
         if (msg == aboutMessage && msg != 0) { About(false); return IntPtr.Zero; }
@@ -1105,12 +1098,9 @@ static partial class App
         AppendMenuW(m, 0, (IntPtr)3, "Exit");
         POINT pt;
         GetCursorPos(out pt);
-        menuOpen = true;
         SetForegroundWindow(hwnd);
         int cmd = TrackPopupMenu(m, 0x100 | 0x2, pt.X, pt.Y, 0, hwnd, IntPtr.Zero); // TPM_RETURNCMD | TPM_RIGHTBUTTON
         DestroyMenu(m);
-        menuOpen = false;
-        Reposition();
         if (cmd == 1) { directWake.Set(); Refresh(); }
         if (cmd == 2 && packaged) { OpenUri(StartupPage); return; }
         if (cmd == 4) { OpenStorePage(); return; }
@@ -1293,7 +1283,7 @@ static partial class App
 
     static TOOLINFO Tool(string text)
     {
-        var t = new TOOLINFO { uFlags = 0x1 | 0x10, hwnd = hwnd, uId = hwnd, lpszText = text }; // TTF_IDISHWND | TTF_SUBCLASS
+        var t = new TOOLINFO { uFlags = 0x1 | 0x10, hwnd = bar, uId = bar, lpszText = text }; // TTF_IDISHWND | TTF_SUBCLASS
         t.cbSize = (uint)Marshal.SizeOf(t);
         return t;
     }
@@ -1301,14 +1291,13 @@ static partial class App
     // ---------- Win32 ----------
 
     const int HIDP_SUCCESS = 0x110000;
-    const uint WS_POPUP = 0x80000000, TTS_ALWAYSTIP = 0x1, TTS_NOPREFIX = 0x2;
+    const uint WS_POPUP = 0x80000000, WS_CHILD = 0x40000000, WS_CLIPSIBLINGS = 0x4000000, TTS_ALWAYSTIP = 0x1, TTS_NOPREFIX = 0x2;
     const uint WS_EX_LAYERED = 0x80000, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 0x8;
     const uint WM_DESTROY = 0x2, WM_SETTINGCHANGE = 0x1A, WM_MOUSEACTIVATE = 0x21, WM_DISPLAYCHANGE = 0x7E, WM_TIMER = 0x113,
         WM_RBUTTONUP = 0x205, WM_DEVICECHANGE = 0x219, WM_DPICHANGED = 0x2E0;
     const uint TTM_SETMAXTIPWIDTH = 0x418, TTM_ADDTOOLW = 0x432, TTM_UPDATETIPTEXTW = 0x439;
-    const uint EVENT_SYSTEM_FOREGROUND = 0x3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
-    const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
-    static readonly IntPtr HWND_TOPMOST = (IntPtr)(-1);
+    const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    const uint SWP_NOSIZE = 0x1, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
 
     [ComImport, Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IInitializeWithWindow { void Initialize(IntPtr hwnd); }
