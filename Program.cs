@@ -798,7 +798,7 @@ static partial class App
     {
         IUIAutomation automation = null;
         IUIAutomationElement button = null;
-        object isButton = null;
+        object isWidgets = null, isOther = null;
         while (true)
         {
             int found = 0, last = 0;
@@ -808,19 +808,21 @@ static partial class App
                 if (automation == null)
                 {
                     automation = (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
-                    isButton = automation.CreatePropertyCondition(30003, 50000); // ControlType, Button
+                    isWidgets = automation.CreatePropertyCondition(30011, "WidgetsButton"); // AutomationId
+                    // The other buttons. Filtered by Windows: we never read their ids, which can name an app (see PRIVACY.md).
+                    isOther = automation.CreateAndCondition(automation.CreatePropertyCondition(30003, 50000), automation.CreateNotCondition(isWidgets)); // ControlType, Button
                 }
                 if (GetWindowRect(tray, out tb) && GetWindowRect(notify, out n))
                 {
                     var bar = automation.ElementFromHandle(tray);
-                    if (button == null) button = bar.FindFirst(4, automation.CreatePropertyCondition(30011, "WidgetsButton")); // descendants, AutomationId
+                    if (button == null) button = bar.FindFirst(4, isWidgets); // descendants
                     if (button != null)
                     {
                         var r = (double[])button.GetCurrentPropertyValue(30001); // BoundingRectangle: left, top, width, height
                         if (r[2] > 0 && r[0] > (tb.Left + tb.Right) / 2 && r[0] < n.Left) found = n.Left - (int)r[0];
                     }
                     // Every button counts, also Start, Search and the "..." of a full taskbar.
-                    var all = bar.FindAll(4, isButton);
+                    var all = bar.FindAll(4, isOther); // without the Widgets button: it may have moved since we measured it above
                     for (int i = 0; i < all.Length; i++)
                     {
                         var r = (double[])all.GetElement(i).GetCurrentPropertyValue(30001);
@@ -1311,6 +1313,10 @@ static partial class App
         void _5(); void _6(); void _7(); void _8(); void _9(); void _10(); void _11(); void _12();
         void _13(); void _14(); void _15(); void _16(); void _17(); void _18(); void _19(); void _20();
         [return: MarshalAs(UnmanagedType.IUnknown)] object CreatePropertyCondition(int property, object value);
+        void _22();
+        [return: MarshalAs(UnmanagedType.IUnknown)] object CreateAndCondition([MarshalAs(UnmanagedType.IUnknown)] object a, [MarshalAs(UnmanagedType.IUnknown)] object b);
+        void _24(); void _25(); void _26(); void _27(); void _28();
+        [return: MarshalAs(UnmanagedType.IUnknown)] object CreateNotCondition([MarshalAs(UnmanagedType.IUnknown)] object condition);
     }
     [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IUIAutomationElement
